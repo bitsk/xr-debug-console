@@ -47,10 +47,11 @@ int main(int argc, char **argv) {
         std::signal(SIGINT, stop); std::signal(SIGTERM, stop);
         Camera right, left; right.open(argv[1]); left.open(argv[2]);
         const auto deadline = now()+std::uint64_t(seconds)*1000000000;
+        const bool snapshots = std::getenv("A081_PASSTHROUGH_EXPORT_DIRECTORY") != nullptr;
         std::atomic<bool> failed{false};
         auto capture = [&](Camera &camera, unsigned slot) {
             try {
-                camera.start();
+                camera.set_streaming(true);
                 // Drain immediately; the other sensor's STREAMON may take
                 // longer than the first sensor's entire buffer queue.
                 while (!stopped && !failed.load() && now() < deadline) {
@@ -59,7 +60,7 @@ int main(int argc, char **argv) {
                     if (rc < 0 && errno == EINTR) continue;
                     check(rc, "poll");
                     if (fd.revents & (POLLERR | POLLHUP | POLLNVAL)) throw std::runtime_error("Camera poll error");
-                    if (fd.revents & POLLIN) camera.frame(slot);
+                    if (fd.revents & POLLIN) camera.frame(slot, snapshots);
                 }
             } catch (...) { failed.store(true); throw; }
         };
