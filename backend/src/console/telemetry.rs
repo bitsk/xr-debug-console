@@ -15,7 +15,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
 };
 pub struct Data {
@@ -30,7 +30,8 @@ pub struct Data {
 pub struct Telemetry {
     pub data: Mutex<Data>,
     pub hands:Mutex<super::hands::Hands>,
-    pub requested: AtomicU64,
+    requested: AtomicU64,
+    changed: Condvar,
     pub live: bool,
     pub replay: Option<PathBuf>,
     pub session_file: PathBuf,
@@ -55,12 +56,26 @@ impl Telemetry {
                 native: Value::Null,
             }),
             requested: AtomicU64::new(0),
+            changed: Condvar::new(),
             live,
             replay,
             session_file,
             root,
         })
     }
+    pub fn demand_active(&self) -> bool {
+        fresh(self.requested.load(Ordering::Relaxed), now(), 10_000_000_000)
+    }
+
+    pub fn wait_for_demand(&self) -> bool {
+        let mut data = self.data.lock().unwrap();
+        while !stopped() && !self.demand_active() {
+            // Shutdown is signalled independently of incoming HTTP requests.
+            data = self.changed.wait_timeout(data, std::time::Duration::from_secs(1)).unwrap().0;
+        }
+        !stopped()
+    }
+
     pub fn start(self: &Arc<Self>) {
         let a = self.clone();
         std::thread::spawn(move || a.head_loop());
@@ -75,28 +90,26 @@ impl Telemetry {
         std::thread::spawn(move || {
             let mut load = Load::default();
             let mut last = 0;
-            while !stopped() {
+            while a.wait_for_demand() {
                 let n = now();
-                if fresh(a.requested.load(Ordering::Relaxed), n, 10_000_000_000) {
-                    if a.live {
-                        let selected =
-                            controllers::selection(&a.session_file).unwrap_or(Value::Null);
-                        let mut c = a.data.lock().unwrap().controllers.clone();
-                        c.logs(selected);
-                        let mut d = a.data.lock().unwrap();
-                        if c.selected["trial"] == d.controllers.selected["trial"] {
-                            c.packets = d.controllers.packets.clone();
-                            c.connected =
-                                d.controllers.connected && c.selected["cleanup_complete"] != true;
-                        }
-                        d.controllers = c;
+                if a.live {
+                    let selected =
+                        controllers::selection(&a.session_file).unwrap_or(Value::Null);
+                    let mut c = a.data.lock().unwrap().controllers.clone();
+                    c.logs(selected);
+                    let mut d = a.data.lock().unwrap();
+                    if c.selected["trial"] == d.controllers.selected["trial"] {
+                        c.packets = d.controllers.packets.clone();
+                        c.connected =
+                            d.controllers.connected && c.selected["cleanup_complete"] != true;
                     }
-                    if n - last >= 2_000_000_000 {
-                        let system = load.system(a.live);
-                        if a.live{let health=super::hands::service_status();a.hands.lock().unwrap().service=health;}
-                        a.data.lock().unwrap().system = system;
-                        last = n;
-                    }
+                    d.controllers = c;
+                }
+                if n - last >= 2_000_000_000 {
+                    let system = load.system(a.live);
+                    if a.live{let health=super::hands::service_status();a.hands.lock().unwrap().service=health;}
+                    a.data.lock().unwrap().system = system;
+                    last = n;
                 }
                 pause(100);
             }
@@ -111,6 +124,7 @@ impl Telemetry {
             d.samples.pop_front();
         }
         d.samples.push_back((t, count));
+        self.changed.notify_all();
     }
     fn head_loop(self: Arc<Self>) {
         if let Some(path) = &self.replay {
@@ -152,7 +166,7 @@ impl Telemetry {
         if !self.live {
             return;
         }
-        while !stopped() {
+        while self.wait_for_demand() {
             let Some(d) = session(&self.session_file).filter(|d| d["cleanup_complete"] != true)
             else {
                 pause(500);
@@ -184,6 +198,7 @@ impl Telemetry {
                 while !stopped() {
                     let n = now();
                     if n - checked > 100_000_000 {
+                        if !self.demand_active() { break; }
                         let current = session(&self.session_file);
                         if current.as_ref().is_none_or(|v| {
                             v["public_socket"] != d["public_socket"]
@@ -218,11 +233,11 @@ impl Telemetry {
                 json!({"valid":false,"disconnected":true,"reasons":["source_disconnected"]}),
                 0,
             );
-            pause(500);
+            if self.demand_active() { pause(500); }
         }
     }
     fn controller_loop(self: Arc<Self>) {
-        while !stopped() {
+        while self.wait_for_demand() {
             let Some(d) = controllers::selection(&self.session_file)
                 .filter(|d| d["cleanup_complete"] != true)
             else {
@@ -249,6 +264,7 @@ impl Telemetry {
                 while !stopped() && !bad {
                     let n = now();
                     if n - checked > 100_000_000 {
+                        if !self.demand_active() { break; }
                         if controllers::selection(&self.session_file).is_none_or(|v| {
                             v["trial"] != d["trial"]
                                 || v["controller_pose_socket"] != d["controller_pose_socket"]
@@ -293,13 +309,24 @@ impl Telemetry {
             d.controllers.connected = false;
             d.controllers.packets = [Value::Null, Value::Null];
             drop(d);
-            pause(500);
+            if self.demand_active() { pause(500); }
         }
     }
     pub fn snapshot(&self) -> Value {
+        let mut d = self.data.lock().unwrap();
+        let stamp = now();
+        let previous = self.requested.swap(stamp, Ordering::Relaxed);
+        if !fresh(previous, stamp, 10_000_000_000) {
+            self.changed.notify_all();
+            if self.live && self.replay.is_none()
+                && session(&self.session_file).is_some_and(|s| s["cleanup_complete"] != true && s["public_socket"].is_string())
+            {
+                // Give a newly attached observer time for its first real sample.
+                d = self.changed.wait_timeout_while(d, std::time::Duration::from_millis(250),
+                    |d| d.observed < stamp || d.head["sample_ns"].is_null()).unwrap().0;
+            }
+        }
         let n = now();
-        self.requested.store(n, Ordering::Relaxed);
-        let d = self.data.lock().unwrap();
         let mut head = d.head.clone();
         let age_ = number(&head["sample_ns"]);
         head["observer_age_ms"] = age(d.observed, n);

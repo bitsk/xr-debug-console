@@ -9,7 +9,7 @@ use std::{
     },
     path::Path,
     process::{Command, Stdio},
-    sync::{atomic::Ordering, Arc},
+    sync::Arc,
 };
 type Sequence = unsafe extern "C" fn(i32, u32, *mut u64, *mut u64) -> i32;
 type Master = unsafe extern "C" fn(i32) -> i32;
@@ -296,9 +296,9 @@ impl Load {
     }
 }
 pub fn observer(t: Arc<Telemetry>) {
-    while !stopped() {
+    while t.wait_for_demand() {
         pause(1000);
-        if !fresh(t.requested.load(Ordering::Relaxed), now(), 10_000_000_000) {
+        if !t.demand_active() {
             continue;
         }
         let Some(pid) = entries("/proc").into_iter().find(|p| {
@@ -349,7 +349,7 @@ pub fn observer(t: Arc<Telemetry>) {
             let mut output = child.stdout.take().unwrap();
             let mut pending = vec![];
             let mut previous = Value::Null;
-            while !stopped() && fresh(t.requested.load(Ordering::Relaxed), now(), 10_000_000_000) {
+            while !stopped() && t.demand_active() {
                 let Ok(lines) = lines_from(&mut output, &mut pending, 262144) else {
                     break;
                 };

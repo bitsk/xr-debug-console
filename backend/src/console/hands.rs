@@ -6,7 +6,7 @@ use std::{
     io::Read,
     os::fd::AsRawFd,
     process::{Command, Stdio},
-    sync::{atomic::Ordering, Arc},
+    sync::Arc,
 };
 #[derive(Default)]
 pub struct Hands {
@@ -68,11 +68,7 @@ impl Hands {
     }
 }
 pub fn observe(a: Arc<Telemetry>) {
-    while !stopped() {
-        if !fresh(a.requested.load(Ordering::Relaxed), now(), 10_000_000_000) {
-            pause(250);
-            continue;
-        }
+    while a.wait_for_demand() {
         let mut cmd = Command::new("/usr/bin/xr-hand-status");
         cmd.arg("--follow")
             .stdout(Stdio::piped())
@@ -85,7 +81,7 @@ pub fn observe(a: Arc<Telemetry>) {
         };
         let mut pipe = child.stdout.take().unwrap();
         let mut pending = Vec::new();
-        while !stopped() && fresh(a.requested.load(Ordering::Relaxed), now(), 10_000_000_000) {
+        while !stopped() && a.demand_active() {
             if child.try_wait().ok().flatten().is_some() {
                 break;
             }
