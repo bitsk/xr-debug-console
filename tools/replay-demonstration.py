@@ -2,6 +2,7 @@
 """Drive a 30-second demonstration using the private desktop and installed tools."""
 from pathlib import Path
 import math, os, time, json, socket, subprocess as sp
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 
 base = Path(os.environ["XDG_RUNTIME_DIR"])
@@ -89,22 +90,59 @@ def dsh_controls():
         peer.connect(os.environ["XR_DSH_SOCKET"])
         peer.sendall(
             (
-                json.dumps({"prompt": "请显示 A2XRUI 快捷控制面板。使用 xros_show_controls 工具。"})
+                json.dumps(
+                    {
+                        "prompt": "请在当前桌面调用 xros_show_controls 显示 A2XRUI 快捷控制面板，再调用 xros_companion_presence 设置 working，进度 66，完成后简短确认。"
+                    }
+                )
                 + "\n"
             ).encode()
         )
         peer.shutdown(socket.SHUT_WR)
         tools = []
+        calls = {}
         with peer.makefile("rb") as lines:
             for line in lines:
                 event = json.loads(line)
+                if event.get("type") == "tool_call":
+                    calls[event.get("callId")] = event.get("tool")
                 if event.get("type") == "tool_result":
+                    result = event.get("result", {})
+                    if isinstance(result, str):
+                        try:
+                            result = json.loads(result)
+                        except ValueError:
+                            result = {}
                     tools.append(
-                        {"tool": event.get("tool"), "error": bool(event.get("isError"))}
+                        {
+                            "tool": calls.get(event.get("callId")),
+                            "status": event.get("status"),
+                            "applied": result.get("applied")
+                            if isinstance(result, dict)
+                            else None,
+                        }
                     )
         return tools
 
 
+def minimize(w):
+    wm(
+        "WindowIntent",
+        {
+            "intent": "minimize",
+            "window_server_generation": str(w["window_server_generation"]),
+            "surface_id": str(w["surface_id"]),
+        },
+    )
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument(
+    "--timeline",
+    type=Path,
+    help="write time-relative 6DoF JSON events for browser or CLI replay",
+)
+args = parser.parse_args()
 pool = ThreadPoolExecutor(max_workers=1)
 start = time.monotonic()
 mark("initial", req("status"))
@@ -118,13 +156,14 @@ move = normalize([original[0] + 0.21, original[1] + 0.045, original[2]])
 button = normalize([0.122, -0.208, -0.986])
 seq = [
     controls(0),
-    controls(9, direction=axis),
-    controls(9.25, direction=axis, grip=True),
+    controls(7, direction=axis),
+    controls(8, direction=axis, grip=True),
 ]
 for i in range(1, 13):
     seq.append(
         controls(
-            9.3 + i * 0.09,
+            8.5 + i * 0.14,
+            origin=[0.16 * i / 12, 0.06 * i / 12, 0],
             direction=normalize(
                 [axis[k] + (move[k] - axis[k]) * i / 12 for k in range(3)]
             ),
@@ -132,15 +171,17 @@ for i in range(1, 13):
         )
     )
 seq += [
-    controls(10.6, direction=move),
+    controls(10.8, direction=move, origin=[0.16, 0.06, 0]),
     controls(11),
-    controls(24, menu=True),
-    controls(24.35),
+    controls(23.3, menu=True),
+    controls(24.4),
     controls(26, direction=button),
-    controls(26.4, direction=button, trigger=True),
-    controls(26.75, direction=button),
+    controls(26.3, direction=button, trigger=True),
+    controls(27.5, direction=button),
     controls(28),
 ]
+if args.timeline:
+    args.timeline.write_text(json.dumps({"events": seq}, indent=2) + "\n")
 mark("motion-script", req("play", {"events": seq}))
 wait(3)
 mark("bird", wm("CompanionSkin", {"skin": "origami_sky_bird"}))
@@ -170,32 +211,29 @@ try:
     mark("settings-convergence", settings("convergence", False))
 except Exception as e:
     mark("settings-failed", str(e))
-wait(18)
+wait(17)
 setting_panel.terminate()
 setting_panel.wait(timeout=3)
-wait(19)
+# Open angular space for the action sheet after inspecting the two full windows.
+for window in wm()["windows"]:
+    if window["mapped"] and not window["minimized"]:
+        minimize(window)
+wait(17.5)
 intent = pool.submit(dsh_controls)
-mark("dsh-text-request", "xros_show_controls")
-wait(22)
-agent = sp.Popen(
-    ["xr-agxrui-bridge", "agent", scene], stdin=sp.PIPE, stdout=sp.PIPE, text=True
-)
-agent.stdin.write(
-    json.dumps(
+mark("dsh-text-request", ["xros_show_controls", "xros_companion_presence"])
+for second in (19, 20, 21, 22, 23, 24, 25, 26):
+    wait(second)
+    current = wm("GetSpatialSettings", {})
+    mark(
+        "spatial-state",
         {
-            "type": "AG_XRUI_COMPANION_PRESENCE",
-            "payload": {"state": "working", "progress_percent": 66},
-        }
+            k: current.get(k)
+            for k in ("cognitive_widget_surfaces", "companion_presence")
+        },
     )
-    + "\n"
-)
-agent.stdin.flush()
-mark("working", agent.stdout.readline().strip())
-wait(28)
+wait(29)
 mark("rehearsal-ledger", wm("GetSpatialSettings", {})["snapshot_events"])
 wait(30)
-agent.terminate()
-agent.wait(timeout=3)
 mark("final", req("status"))
 # Preserve actual cloud completion time; the recording duration stays at 30 seconds.
 mark("dsh-results", intent.result(timeout=95))

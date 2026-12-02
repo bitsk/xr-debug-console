@@ -27,3 +27,8 @@ For the Web recorder set `XROS_REPLAY_MEDIA_DIR` to the operator's media library
 With two real GTK applications open, launch the recorder alongside `tools/replay-demonstration.py`. Set `XR_SETTINGS_SOCKET` and `XR_DSH_SOCKET` to their private replay-session sockets. The script drives theme and skin changes, controller grab, the native settings frontend, a managed DSH text request, and the protected rehearsal panel. It logs observed window movement, tool events, and the rehearsal audit outcome. Provider response timing can extend beyond the 30-second capture.
 
 Set `XROS_REPLAY_MEDIA_DIR` and the optional `XROS_REPLAY_ENCODER` on the isolated input driver. The driver serves one optical request at a time outside its 800 Hz loop. It passes each 240 × 230 preview through a sealed memory file. The Workbench keeps its private device namespace while the driver owns the encoder. A Web recording has a 50-second cleanup deadline.
+
+
+Pass `--timeline timeline.json` to the demonstration script to save every scripted controller and pose event with a relative microsecond timestamp. The browser accepts this JSON directly. A `trace-start` / `trace-stop` around the same run independently records the samples actually emitted. Their monotonic timestamps, sequence and missed-tick counter are the measured rate. On MIX the isolated driver can run with systemd `CPUSchedulingPolicy=fifo`, priority 16 and `CPUAffinity=3` beneath the scan thread's priority 54.
+
+The Venus encoder receives NV12 padded to 1024 × 928. Its H.264 bitstream signals a visible 960 × 916 aperture. Muxing complete access units removes the encoder's header-only buffer. The performance report matches the Direct or A081 native completion record by scan frame ID.

@@ -35,9 +35,12 @@ pub(super) fn now() -> u64 {
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
 }
 fn until(ns: u64) -> io::Result<()> {
+    // On a mobile SoC a deep-idle wake can arrive just after this 1.25 ms
+    // deadline. The explicitly started driver alone uses a short final spin.
+    let wake = ns.saturating_sub(200_000);
     let when = libc::timespec {
-        tv_sec: (ns / 1_000_000_000) as _,
-        tv_nsec: (ns % 1_000_000_000) as _,
+        tv_sec: (wake / 1_000_000_000) as _,
+        tv_nsec: (wake % 1_000_000_000) as _,
     };
     loop {
         let err = unsafe {
@@ -49,6 +52,9 @@ fn until(ns: u64) -> io::Result<()> {
             )
         };
         if err == 0 {
+            while now() < ns {
+                std::hint::spin_loop();
+            }
             return Ok(());
         }
         if err != libc::EINTR {

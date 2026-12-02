@@ -164,12 +164,32 @@ fn encoder(path: &Path, codec: &str, hud: bool) -> Result<Encoder> {
         "pipe:0",
         "-an",
     ]);
+    let mut filters = Vec::new();
     if hud {
-        c.args(["-vf","drawtext=text='XR  %{pts\\:hms}   %{n}':fontcolor=white:fontsize=17:box=1:boxcolor=black@0.55:x=12:y=12"]);
+        filters.push(r"drawtext=text='XR  %{pts\:hms}   %{n}':fontcolor=white:fontsize=17:box=1:boxcolor=black@0.55:x=12:y=12");
+    }
+    if codec == "venus" {
+        // The V4L2 output layout on SM8250 aligns NV12 stride to 128 and height
+        // to 32. Supply those rows explicitly before signalling the visible crop.
+        filters.push("pad=1024:928:0:0");
+    }
+    if !filters.is_empty() {
+        c.args(["-vf", &filters.join(",")]);
     }
     match codec {
         "venus" => {
-            c.args(["-pix_fmt", "nv12", "-c:v", "h264_v4l2m2m", "-b:v", "4500k"]);
+            c.args([
+                "-pix_fmt",
+                "nv12",
+                "-c:v",
+                "h264_v4l2m2m",
+                "-b:v",
+                "4500k",
+                "-bsf:v",
+                "h264_metadata=crop_right=64:crop_bottom=12",
+                "-f",
+                "h264",
+            ]);
         }
         "software" => {
             c.args([
@@ -179,12 +199,10 @@ fn encoder(path: &Path, codec: &str, hud: bool) -> Result<Encoder> {
         }
         _ => return Err("select venus or software".into()),
     }
-    Ok(Encoder(
-        c.args(["-movflags", "+faststart"])
-            .arg(path)
-            .stdin(Stdio::piped())
-            .spawn()?,
-    ))
+    if codec == "software" {
+        c.args(["-movflags", "+faststart"]);
+    }
+    Ok(Encoder(c.arg(path).stdin(Stdio::piped()).spawn()?))
 }
 #[derive(Default)]
 struct Frame {
@@ -196,18 +214,24 @@ fn timing(path: &Path, frames: &[Frame]) -> Result<HashMap<u64, u64>> {
     let mut times = HashMap::new();
     for line in BufReader::new(File::open(path)?).lines() {
         let line = line?;
-        if !line.starts_with("DIRECT_ATW ") {
+        let keys = if line.starts_with("DIRECT_ATW ") {
+            ["gpu_valid=", "completed_frame=", "completed_gpu_ns="]
+        } else if line.starts_with("A081_COMP_TIMING ") {
+            // This is the native completion record. DIRECT_ATW can advance by
+            // two completed buffers when a capture stalls the next scan.
+            ["gpu_duration_valid=", "frame=", "gpu_duration_ns="]
+        } else {
             continue;
-        }
+        };
         let get = |key: &str| {
             line.split_ascii_whitespace()
                 .find_map(|s| s.strip_prefix(key))
                 .and_then(|v| v.parse::<u64>().ok())
         };
-        if get("gpu_valid=") != Some(1) {
+        if get(keys[0]) != Some(1) {
             continue;
         }
-        if let (Some(id), Some(ns)) = (get("completed_frame="), get("completed_gpu_ns=")) {
+        if let (Some(id), Some(ns)) = (get(keys[1]), get(keys[2])) {
             if frames.binary_search_by_key(&id, |f| f.id).is_ok() {
                 times.insert(id, ns);
             }
@@ -267,7 +291,16 @@ fn run(cap: &Path, log: &Path, out: &Path, codec: &str, seconds: u64, hud: bool)
     let request = cap.join("request");
     let result = (|| -> Result<()> {
         let mut prev = last(cap)?;
-        let mut enc = encoder(&pending, codec, hud)?;
+        let elementary = out.join("video.h264");
+        let mut enc = encoder(
+            if codec == "venus" {
+                &elementary
+            } else {
+                &pending
+            },
+            codec,
+            hud,
+        )?;
         let mut sink = enc.0.stdin.take().ok_or("encoder stdin missing")?;
         let mut map = None;
         let mut rgb = vec![0u8; WIDTH * HEIGHT * 3];
@@ -332,6 +365,31 @@ fn run(cap: &Path, log: &Path, out: &Path, codec: &str, seconds: u64, hud: bool)
         drop(sink);
         if !enc.0.wait()?.success() {
             return Err("H.264 encoder failed".into());
+        }
+        if codec == "venus" {
+            // Venus emits codec headers in a separate buffer. Parse complete
+            // access units before MP4 muxing to avoid a spurious first sample.
+            let status = Command::new("ffmpeg")
+                .args([
+                    "-hide_banner",
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-n",
+                    "-framerate",
+                    "10",
+                    "-f",
+                    "h264",
+                    "-i",
+                ])
+                .arg(&elementary)
+                .args(["-c:v", "copy", "-movflags", "+faststart"])
+                .arg(&pending)
+                .status()?;
+            if !status.success() {
+                return Err("failed to mux Venus access units".into());
+            }
+            fs::remove_file(elementary)?;
         }
         let times = timing(log, &frames)?;
         report(out, &frames, times, codec, seconds, first)?;
