@@ -468,6 +468,16 @@ fn serve() -> Result<()> {
     let _ = fs::remove_file(path);
     result
 }
+/// Only the optical readback is shared with a physical desktop.
+pub(super) fn optical_preview(dir: &Path) -> io::Result<Value> {
+    use std::io::Read;
+    use base64::Engine;
+    let (mut meta, file) = recording::preview_frame(dir).map_err(|e| io::Error::other(e.to_string()))?;
+    let mut rgb = Vec::new();
+    file.take(240*230*3).read_to_end(&mut rgb)?;
+    meta["rgb"] = base64::engine::general_purpose::STANDARD.encode(rgb).into();
+    Ok(meta)
+}
 pub fn api(path: &str, body: &Value) -> io::Result<Value> {
     let op = path
         .strip_prefix("/api/replay/")

@@ -16,6 +16,7 @@ override_dh_auto_build-arch:
 	cargo build --locked --offline --release $(if $(filter 0,$(XR_DEBUG_NATIVE)),,--features webrtc) --manifest-path backend/Cargo.toml --target $(RUST_TARGET) --target-dir $(XR_DEBUG_CARGO_TARGET_DIR)
 	if [ "$(DEB_HOST_ARCH)" = arm64 ] && [ "$(XR_DEBUG_NATIVE)" = 1 ]; then dh_auto_configure --buildsystem=cmake --sourcedirectory=native --builddirectory=build/native -- -DCMAKE_INSTALL_LIBDIR=lib/$(DEB_HOST_MULTIARCH) $(if $(XR_OPENVR_INCLUDE_DIR),-DXR_OPENVR_INCLUDE_DIR=$(XR_OPENVR_INCLUDE_DIR)) $(if $(XR_DEBUG_TOOLCHAIN),-DCMAKE_TOOLCHAIN_FILE=$(XR_DEBUG_TOOLCHAIN)) && cmake --build build/native; fi
 override_dh_auto_install:
+	for unit in xr-agent-dsh@ xr-agxrui-bridge@; do install -Dm644 systemd/workbench-private.conf debian/tmp/usr/lib/systemd/user/$$unit.service.d/60-workbench-private.conf; done
 	install -D -m 644 systemd/xr-debug-console.service debian/tmp/usr/lib/systemd/user/xr-debug-console.service
 	install -D -m 644 systemd/xr-debug-pty.socket debian/tmp/usr/lib/systemd/system/xr-debug-pty.socket
 	install -D -m 644 systemd/xr-debug-pty@.service debian/tmp/usr/lib/systemd/system/xr-debug-pty@.service

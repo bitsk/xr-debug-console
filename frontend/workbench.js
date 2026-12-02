@@ -14,6 +14,7 @@ const names = {
   session: '会话与设备',
   files: '媒体与日志',
   replay: '遥控与回放',
+  monitor: '实时监控与画面预览',
   terminal: '开发者终端'
 };
 const skins = {
@@ -446,6 +447,55 @@ function pty(dest) {
     }
   };
 }
+function monitor(dest) {
+  const timing = card(dest, '实时呈现');
+  const stats = el('output');
+  timing.append(stats);
+  const view = card(dest, '按需预览');
+  const select = el('select');
+  for (const [value,text] of [['display','头显左眼'],['0','跟踪相机 1'],['1','跟踪相机 2'],['2','跟踪相机 3'],['3','跟踪相机 4'],['4','彩色相机 · 左'],['5','彩色相机 · 右']]) {
+    select.append(el('option',text,{value}));
+  }
+  const canvas = el('canvas');
+  canvas.hidden = true;
+  const button = el('button','开始预览');
+  row(view,select,button);
+  view.append(canvas);
+  let preview = false, closed = false, timer;
+  const abort = new AbortController();
+  button.onclick = () => {
+    preview = !preview;
+    button.textContent = preview ? '停止预览' : '开始预览';
+    canvas.hidden = !preview;
+  };
+  async function poll() {
+    try {
+      const post = async data => (await call('/api/monitor', data, {signal:abort.signal})).json();
+      const m = await post({action:'state'});
+      const gpu = m.frames.at(-1)?.gpu_ms;
+      stats.textContent = [m.phase, m.completed_hz == null ? '等待呈现计数' : m.completed_hz.toFixed(1)+' Hz',
+        gpu == null ? '等待 GPU 时间戳' : 'GPU '+gpu.toFixed(2)+' ms'].filter(Boolean).join(' · ');
+      if (preview) {
+        const source = select.value;
+        const f = await post(source === 'display' ? {action:'display'} : {action:'camera',camera:Number(source)});
+        if (preview && source === select.value && !closed) {
+          const rgb = atob(f.rgb), ctx = canvas.getContext('2d');
+          canvas.width=f.width; canvas.height=f.height;
+          const img=ctx.createImageData(f.width,f.height);
+          for(let i=0,j=0;i<rgb.length;i+=3,j+=4) {
+            img.data[j]=rgb.charCodeAt(i); img.data[j+1]=rgb.charCodeAt(i+1);
+            img.data[j+2]=rgb.charCodeAt(i+2); img.data[j+3]=255;
+          }
+          ctx.putImageData(img,0,0);
+        }
+      }
+      if(!closed) notice('');
+    } catch(e) { if(!closed) notice(e); }
+    if(!closed) timer=setTimeout(poll,1000);
+  }
+  poll();
+  return () => { closed=true; clearTimeout(timer); abort.abort(); };
+}
 async function show(key) {
   const generation = ++revision;
   stopPanel?.();
@@ -459,7 +509,9 @@ async function show(key) {
   const dest = el('div');
   root.append(dest);
   try {
-    if (key === 'replay') {
+    if (key === 'monitor') {
+      stopPanel = monitor(dest);
+    } else if (key === 'replay') {
       const clean = await mountReplay(dest, request);
       if (generation === revision) stopPanel = clean;else clean?.();
     } else {

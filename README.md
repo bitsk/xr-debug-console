@@ -1,8 +1,9 @@
 # xr-debug-console
 
-1.0 工作台由单个 `xr-debug-server --workbench` 提供，HTML、样式和脚本内置于二进制。它在回环地址等待连接，首个请求到来前不打开 GPU、相机、视频编解码器或场景通道。用户服务 `xr-debug-console.service` 运行在 `xr-cognitive.slice`。安装包不自动启动工作台、调试会话或开发者终端。
+MIX 的空间会话会启动用户服务 `xr-debug-console.service`。在同一私有 IPv4 网络打开头显地址的 `:8090` 端口，使用会话用户配置目录下 `xr-debug-console/operator.token` 中的令牌登录。首次启动生成 32 字节随机值，文件权限为 0600。实时监控按请求读取 Direct 完成时序；显示与相机预览仅在操作员打开预览时读取。开发者终端默认关闭。
 
-在本地会话已有 `xr-console-operator` systemd credential 时，可显式启动用户服务。手工测试使用操作员临时提供的 `XR_CONSOLE_TOKEN`（32 至 256 个可打印 ASCII 字符），浏览器在登录表单输入同一凭据。远程开发可通过 SSH 本地转发访问回环端口 8090。所有操作都校验操作员 bearer，令牌只驻留在页面内存中。
+
+1.0 工作台由单个 `xr-debug-server --workbench` 提供，HTML、样式和脚本内置于二进制。用户服务运行在 `xr-cognitive.slice`。手工启动可指定 `--listen`、`--port` 和 `--token-file`；省略监听地址时使用回环。操作员在登录表单输入令牌，页面仅在内存中持有凭据。
 
 - **系统设置**通过 `xr-settingsd` 的实际 socket 读取和更改天象、伴生体、快照申请权限以及设备公开的无线、蓝牙、音频、背光和电源选项。最多显示 64 条私密快照申请审计结果。
 - **空间桌面**通过共享 `xr-component-ipc` 客户端执行启动、聚焦、关闭、布局、文本与会话剪贴板操作。WM 回执决定结果。可选的快照字段按需返回 A2XRUI 部件种类。提交增量来自 WM 的真实 SHM 计数。

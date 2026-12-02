@@ -292,10 +292,8 @@ pub unsafe extern "C" fn mix_camera_stop(c: *const Camera) {
     c.changed.notify_all();
 }
 
-fn open_socket(c: &Camera) -> io::Result<UnixDatagram> {
-    let parent = c
-        .path
-        .parent()
+fn open_socket(path: &std::path::Path) -> io::Result<UnixDatagram> {
+    let parent = path.parent()
         .ok_or_else(|| io::Error::other("socket_parent"))?;
     if !parent.exists() {
         std::fs::create_dir(parent)?;
@@ -329,10 +327,11 @@ fn open_socket(c: &Camera) -> io::Result<UnixDatagram> {
     }
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
     // Bind after PASSCRED is set; never replace another observer's socket.
-    let path = c.path.as_os_str().as_encoded_bytes();
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.len() >= 108 { return Err(io::Error::other("camera socket path too long")); }
     let mut addr: libc::sockaddr_un = unsafe { mem::zeroed() };
     addr.sun_family = libc::AF_UNIX as _;
-    for (dest, source) in addr.sun_path.iter_mut().zip(path) {
+    for (dest, source) in addr.sun_path.iter_mut().zip(bytes) {
         *dest = *source as _;
     }
     if unsafe {
@@ -345,13 +344,13 @@ fn open_socket(c: &Camera) -> io::Result<UnixDatagram> {
     {
         return Err(io::Error::last_os_error());
     }
-    if let Err(e) = std::fs::set_permissions(&c.path, std::fs::Permissions::from_mode(0o600)) {
-        let _ = std::fs::remove_file(&c.path);
+    if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(&path);
         return Err(e);
     }
     Ok(sock)
 }
-fn receive(sock: &UnixDatagram, p: &mut [u8]) -> io::Result<usize> {
+fn receive(sock: &UnixDatagram, p: &mut [u8], producer_uid: libc::uid_t) -> io::Result<usize> {
     unsafe {
         let mut iov = libc::iovec {
             iov_base: p.as_mut_ptr() as _,
@@ -378,7 +377,7 @@ fn receive(sock: &UnixDatagram, p: &mut [u8]) -> io::Result<usize> {
                 && (*h).cmsg_len >= libc::CMSG_LEN(mem::size_of::<libc::ucred>() as _) as usize
             {
                 let cred = std::ptr::read_unaligned(libc::CMSG_DATA(h) as *const libc::ucred);
-                if cred.uid == libc::geteuid() {
+                if cred.uid == producer_uid {
                     return Ok(n as usize);
                 }
             }
@@ -411,7 +410,7 @@ pub unsafe extern "C" fn mix_camera_run(c: *const Camera) {
             continue;
         }
         if sock.is_none() {
-            match open_socket(c) {
+            match open_socket(&c.path) {
                 Ok(s) => sock = Some(s),
                 Err(e) => {
                     c.inner.lock().unwrap().error = Some(e.to_string());
@@ -420,7 +419,7 @@ pub unsafe extern "C" fn mix_camera_run(c: *const Camera) {
                 }
             }
         }
-        match receive(sock.as_ref().unwrap(), &mut packet) {
+        match receive(sock.as_ref().unwrap(), &mut packet, libc::geteuid()) {
             Ok(n) => {
                 let mut state = c.inner.lock().unwrap();
                 if let Err(e) = state.accept(&packet[..n]) {
@@ -740,7 +739,7 @@ pub unsafe extern "C" fn mix_camera_active(c: *const Camera) -> bool {
 #[no_mangle]
 pub unsafe extern "C" fn mix_camera_socket_open(c: *const Camera) -> i32 {
     use std::os::fd::IntoRawFd;
-    match open_socket(&*c) {
+    match open_socket(&(*c).path) {
         Ok(s) => s.into_raw_fd(),
         Err(e) => {
             (*c).inner.lock().unwrap().error = Some(e.to_string());
@@ -804,4 +803,33 @@ fn camera_active(c: &Camera) -> bool {
 mod console {
     mod http;
     mod util;
+}
+
+/// Receive one RGB or grayscale preview from the board-owned shared producer.
+pub fn camera_snapshot(path: &std::path::Path, slot: usize) -> io::Result<(u32,u32,Vec<u8>)> {
+    let sock = open_socket(path)?;
+    let result = (|| {
+        let mut bytes = vec![0; MAX_PACKET];
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            match receive(&sock, &mut bytes, 0) {
+                Ok(n) => {
+                    if let Ok((id,f)) = parse(&bytes[..n],mono_ns()) {
+                        if stream_slot(id) != slot { continue; }
+                        let pixels = f.width as usize * f.height as usize;
+                        let count = pixels * if slot < 4 { 1 } else { 3 };
+                        let data = &bytes[n-count..n];
+                        let rgb = if slot < 4 { data.iter().flat_map(|v| [*v;3]).collect() }
+                            else { data.to_vec() };
+                        return Ok((f.width,f.height,rgb));
+                    }
+                }
+                Err(e) if matches!(e.kind(),io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock) => (),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::TimedOut,"No fresh camera preview"))
+    })();
+    std::fs::remove_file(path)?;
+    result
 }

@@ -5,3 +5,4 @@ usr/lib/systemd/user/xr-debug-console.service
 usr/lib/systemd/system/xr-debug-pty.socket
 usr/lib/systemd/system/xr-debug-pty@.service
 usr/lib/sysusers.d/xr-debug-operator.conf
+usr/lib/systemd/user/*.service.d/60-workbench-private.conf

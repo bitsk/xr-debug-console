@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod control;
+mod credential;
+mod monitor;
 mod dsh;
 mod files;
 pub mod replay;
@@ -30,7 +32,7 @@ pub(super) fn secret_matches(expected: &str, offered: &str) -> bool {
 }
 fn asset(name: &str) -> Option<(&'static [u8], &'static str)> {
     Some(match name {
-        "/" => (
+        "/" | "/workbench.html" => (
             &include_bytes!("../../../frontend/workbench.html")[..],
             "text/html; charset=utf-8",
         ),
@@ -64,14 +66,6 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
             return http::json_reply(&mut stream, 403, &json!({"error":"Invalid host"}), false)
         }
     };
-    if request.method == "GET" {
-        if let Some((data, kind)) = asset(&request.path) {
-            return http::reply(&mut stream, 200, data, kind, false);
-        }
-        if request.path == "/terminal" {
-            return server.terminal.websocket(stream, &request, &origin);
-        }
-    }
     if !request.same_origin(&origin) {
         return http::json_reply(
             &mut stream,
@@ -79,6 +73,14 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
             &json!({"error":"Cross-origin request rejected"}),
             false,
         );
+    }
+    if request.method == "GET" {
+        if let Some((data, kind)) = asset(&request.path) {
+            return http::reply(&mut stream, 200, data, kind, false);
+        }
+        if request.path == "/terminal" {
+            return server.terminal.websocket(stream, &request, &origin);
+        }
     }
     let offered = request
         .headers
@@ -130,6 +132,7 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
         "/api/connect" => {
             Ok(json!({"service":"xr-debug-server","terminal_enabled":server.terminal.enabled()}))
         }
+        "/api/monitor" => monitor::read(&body),
         "/api/settings" => control::settings(&body),
         "/api/desktop" => control::desktop(&body),
         "/api/synapse" => control::synapse(&body),
@@ -178,7 +181,8 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
         }
     }
 }
-fn token() -> io::Result<String> {
+fn token(path: Option<&std::path::Path>) -> io::Result<String> {
+    if let Some(path) = path { return credential::load(path); }
     let token = match env::var("XR_CONSOLE_TOKEN") {
         Ok(v) => {
             env::remove_var("XR_CONSOLE_TOKEN");
@@ -192,6 +196,9 @@ fn token() -> io::Result<String> {
             .join("operator.token"),
         )?,
     };
+    validate_token(&token)
+}
+fn validate_token(token: &str) -> io::Result<String> {
     let token = token.trim();
     if !(32..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(io::Error::other("Invalid operator credential"));
@@ -203,14 +210,18 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return terminal::worker().map_err(Into::into);
     }
     let mut port = 8090;
+    let mut listen = Ipv4Addr::LOCALHOST;
+    let mut token_file = None;
     let mut debug_terminal = false;
     let mut it = args.iter();
     while let Some(k) = it.next() {
         match k.as_str() {
+            "--listen" => listen = it.next().ok_or("missing IPv4 address")?.parse()?,
+            "--token-file" => token_file = Some(PathBuf::from(it.next().ok_or("missing token file")?)),
             "--port" => port = it.next().ok_or("missing port")?.parse::<u16>()?,
             "--enable-terminal" => debug_terminal = true,
             "--help" => {
-                println!("xr-debug-server --workbench [--port PORT] [--enable-terminal]");
+                println!("xr-debug-server --workbench [--listen IPv4] [--port PORT] [--token-file PATH] [--enable-terminal]");
                 return Ok(());
             }
             _ => return Err("unknown workbench option".into()),
@@ -219,19 +230,23 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
+    if !(listen.is_loopback() || listen.is_private() || listen.is_unspecified()) { return Err("private IPv4 listener required".into()); }
     let server = Arc::new(Server {
-        token: token()?,
+        token: token(token_file.as_deref())?,
         connections: AtomicUsize::new(0),
         agent: AtomicUsize::new(0),
         terminal: Terminal::new(debug_terminal)?,
     });
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let listener = TcpListener::bind((listen, port))?;
     eprintln!(
-        "XR workbench listening on loopback port {}",
+        "XR workbench listening on IPv4 port {}",
         listener.local_addr()?.port()
     );
     for stream in listener.incoming() {
         let stream = stream?;
+        if !matches!(stream.peer_addr()?.ip(), std::net::IpAddr::V4(ip) if ip.is_loopback() || ip.is_private()) {
+            continue;
+        }
         // The count is reserved in this thread before accepting another connection.
         use std::sync::atomic::Ordering;
         if server
