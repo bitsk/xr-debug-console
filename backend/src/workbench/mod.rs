@@ -263,7 +263,15 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             .name("xr-console-peer".into())
             .spawn(move || {
                 let _ = handle(&state, stream);
-                state.connections.fetch_sub(1, Ordering::Release);
+                let previous = state.connections.fetch_sub(1, Ordering::AcqRel);
+                // Optical readback briefly allocates a full native panel in a worker
+                // arena. Return those idle pages when the last request has finished.
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                if previous == 1 {
+                    unsafe { libc::malloc_trim(0) };
+                }
+                #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+                let _ = previous;
             })
         {
             server.connections.fetch_sub(1, Ordering::Release);
