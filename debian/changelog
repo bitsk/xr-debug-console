@@ -1,3 +1,10 @@
+xr-debug-console (0.1.16) unstable; urgency=medium
+
+  * Run each authenticated controller check in its own bounded session-
+    user unit.
+
+ -- bits <bigbits@hackx.cc>  Thu, 03 Dec 2026 01:05:16 +0800
+
 xr-debug-console (0.1.15) unstable; urgency=medium
 
   * Expose live foveation, voice status and on-demand hardware checks in the workbench.

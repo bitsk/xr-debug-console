@@ -18,6 +18,7 @@ override_dh_auto_build-arch:
 override_dh_auto_install:
 	for unit in xr-agent-dsh@ xr-agxrui-bridge@; do install -Dm644 systemd/workbench-private.conf debian/tmp/usr/lib/systemd/user/$$unit.service.d/60-workbench-private.conf; done
 	install -D -m 644 systemd/xr-debug-console.service debian/tmp/usr/lib/systemd/user/xr-debug-console.service
+	install -D -m 644 systemd/haptic-check.conf debian/tmp/usr/lib/systemd/user/xr-controller-haptic-.service.d/10-check.conf
 	install -D -m 644 systemd/xr-debug-pty.socket debian/tmp/usr/lib/systemd/system/xr-debug-pty.socket
 	install -D -m 644 systemd/xr-debug-pty@.service debian/tmp/usr/lib/systemd/system/xr-debug-pty@.service
 	install -D -m 644 systemd/xr-debug-operator.conf debian/tmp/usr/lib/sysusers.d/xr-debug-operator.conf

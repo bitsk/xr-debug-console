@@ -38,8 +38,24 @@ pub fn handle(req: &Value) -> io::Result<Value> {
                 .as_str()
                 .filter(|h| matches!(*h, "left" | "right"))
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown controller"))?;
-            let mut cmd = timed("xr-controller-haptic-check");
-            cmd.arg(hand);
+            // The workbench's mount sandbox maps only the operator UID. Run the
+            // radio check as the same user in the session manager's namespace
+            // so that it can authenticate the root-owned socket. Give each
+            // request its own unit, exit status and stdout pipe.
+            let id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+            let mut cmd = timed("systemd-run");
+            cmd.args([
+                "--user",
+                "--quiet",
+                "--wait",
+                "--pipe",
+                "--collect",
+                "--service-type=exec",
+                &format!("--unit=xr-controller-haptic-{hand}-{}", id.trim()),
+                "--",
+                "/usr/bin/xr-controller-haptic-check",
+                hand,
+            ]);
             json_output(cmd)
         }
         Some("microphone") => {
