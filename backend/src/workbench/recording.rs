@@ -5,7 +5,11 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Seek, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -239,18 +243,28 @@ fn report(
     write!(html, "</table></html>")?;
     Ok(())
 }
+// Lock the private directory inode. The kernel releases it on forced exit.
+fn capture_lock(cap: &Path) -> io::Result<File> {
+    let guard = File::open(cap)?;
+    if unsafe { libc::flock(guard.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(guard)
+}
+fn remove_partial(out: &Path) {
+    for name in ["recording.mp4", "capture.json", "performance.html"] {
+        let _ = fs::remove_file(out.join(name));
+    }
+    let _ = fs::remove_dir(out);
+}
 fn run(cap: &Path, log: &Path, out: &Path, codec: &str, seconds: u64, hud: bool) -> Result<()> {
     if !(1..=120).contains(&seconds) {
         return Err("recording duration must be 1..120 seconds".into());
     }
+    let _guard = capture_lock(cap)?;
     fs::create_dir(out)?;
     let pending = out.join("recording.mp4");
     let request = cap.join("request");
-    let lock = cap.join(".recorder");
-    let guard = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)?;
     let result = (|| -> Result<()> {
         let mut prev = last(cap)?;
         let mut enc = encoder(&pending, codec, hud)?;
@@ -324,10 +338,9 @@ fn run(cap: &Path, log: &Path, out: &Path, codec: &str, seconds: u64, hud: bool)
         fs::rename(&pending, out.join("demo.mp4"))?;
         Ok(())
     })();
-    drop(guard);
-    let _ = fs::remove_file(&lock);
     if result.is_err() {
-        let _ = fs::remove_file(pending);
+        let _ = fs::remove_file(request);
+        remove_partial(out);
     }
     result
 }
@@ -349,15 +362,14 @@ fn arm(dir: &Path) -> Result<()> {
     fs::remove_file(tmp)?;
     r
 }
-pub(super) fn preview(dir: &Path) -> Result<Value> {
-    use base64::Engine;
+const PREVIEW_WIDTH: usize = 240;
+const PREVIEW_HEIGHT: usize = 230;
+const FRAME_SEALS: i32 =
+    libc::F_SEAL_SEAL | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_WRITE;
+pub(super) fn preview_frame(dir: &Path) -> Result<(Value, File)> {
     let cap = dir.join("capture");
-    let lock = cap.join(".recorder");
-    let guard = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)?;
-    let result = (|| -> Result<Value> {
+    let _guard = capture_lock(&cap)?;
+    let result = (|| -> Result<(Value, File)> {
         let prev = last(&cap)?;
         arm(&cap)?;
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -367,13 +379,30 @@ pub(super) fn preview(dir: &Path) -> Result<Value> {
                 let m = cap.join(format!("panel-{id}.json"));
                 if let Ok(j) = serde_json::from_slice::<Value>(&fs::read(&m)?) {
                     let raw = m.with_extension("rgba8");
-                    let mut rgb = vec![0; 240 * 230 * 3];
-                    Map::load(&cap, &j, 240, 230)?.apply(&fs::read(&raw)?, &mut rgb)?;
+                    let mut rgb = vec![0; PREVIEW_WIDTH * PREVIEW_HEIGHT * 3];
+                    Map::load(&cap, &j, PREVIEW_WIDTH, PREVIEW_HEIGHT)?
+                        .apply(&fs::read(&raw)?, &mut rgb)?;
                     fs::remove_file(raw)?;
                     fs::remove_file(m)?;
-                    return Ok(
-                        json!({"frame":id,"width":240,"height":230,"rgb":base64::engine::general_purpose::STANDARD.encode(rgb)}),
-                    );
+                    let fd = unsafe {
+                        libc::memfd_create(
+                            c"xr-optical-preview".as_ptr(),
+                            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+                        )
+                    };
+                    if fd < 0 {
+                        return Err(io::Error::last_os_error().into());
+                    }
+                    let mut file = unsafe { File::from_raw_fd(fd) };
+                    file.write_all(&rgb)?;
+                    file.rewind()?;
+                    if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, FRAME_SEALS) } < 0 {
+                        return Err(io::Error::last_os_error().into());
+                    }
+                    return Ok((
+                        json!({"frame":id,"width":PREVIEW_WIDTH,"height":PREVIEW_HEIGHT}),
+                        file,
+                    ));
                 }
             }
             if Instant::now() > deadline {
@@ -382,11 +411,33 @@ pub(super) fn preview(dir: &Path) -> Result<Value> {
             thread::sleep(Duration::from_millis(8));
         }
     })();
-    drop(guard);
-    let _ = fs::remove_file(lock);
+    if result.is_err() {
+        let _ = fs::remove_file(cap.join("request"));
+    }
     result
 }
 
+pub(super) fn display_preview(mut packet: xr_component_ipc::Packet) -> io::Result<Value> {
+    use base64::Engine;
+    let mut meta = packet.message["ok"].clone();
+    if packet.fds.len() != 1
+        || meta["width"] != PREVIEW_WIDTH
+        || meta["height"] != PREVIEW_HEIGHT
+        || !meta["frame"].is_u64()
+    {
+        return Err(invalid("invalid preview metadata"));
+    }
+    let mut file = File::from(packet.fds.pop().unwrap());
+    let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
+    let len = PREVIEW_WIDTH * PREVIEW_HEIGHT * 3;
+    if seals < 0 || seals & FRAME_SEALS != FRAME_SEALS || file.metadata()?.len() != len as u64 {
+        return Err(invalid("invalid optical buffer"));
+    }
+    let mut rgb = vec![0; len];
+    file.read_exact(&mut rgb)?;
+    meta["rgb"] = base64::engine::general_purpose::STANDARD.encode(rgb).into();
+    Ok(meta)
+}
 pub(super) fn cli(args: &[String]) -> Result<()> {
     if !(4..=6).contains(&args.len()) {
         return Err(
@@ -414,17 +465,52 @@ pub(super) fn start(dir: &Path) -> io::Result<Value> {
         return Err(invalid("capture, log or unused media slot unavailable"));
     }
     let codec = std::env::var("XROS_REPLAY_ENCODER").unwrap_or_else(|_| "venus".into());
-    let child = Command::new(std::env::current_exe()?)
-        .args(["--debug-replay", "record"])
-        .arg(cap)
-        .arg(log)
-        .arg(out)
-        .arg(codec)
-        .spawn()?;
-    let pid = child.id();
+    let executable = std::env::current_exe()?;
+    let parent = std::process::id();
+    let (started, result) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
-        let mut child = child;
+        let mut command = Command::new(executable);
+        command
+            .args(["--debug-replay", "record"])
+            .arg(&cap)
+            .arg(log)
+            .arg(&out)
+            .arg(codec);
+        command.process_group(0);
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() as u32 != parent {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "replay ended"));
+                }
+                Ok(())
+            });
+        }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = started.send(Err(error));
+                return;
+            }
+        };
+        let pid = child.id();
+        let _ = started.send(Ok(pid));
+        let deadline = Instant::now() + Duration::from_secs(50);
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
         let _ = child.wait();
     });
+    let pid = result
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|_| invalid("recorder startup timed out"))??;
     Ok(json!({"recorder_pid":pid,"media":"xr-demo/demo.mp4","report":"xr-demo/performance.html"}))
 }

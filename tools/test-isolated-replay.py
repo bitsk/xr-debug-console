@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the actual Rust CLI and session-private input transport on a local Unix host."""
-import argparse, json, os, socket, subprocess, threading, time
+import argparse, base64, json, os, socket, subprocess, threading, time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -104,6 +104,37 @@ def run(binary, root):
             if (session / "control.sock").is_socket():
                 break
             time.sleep(0.01)
+        # Optical fixture only: constant RGBA texels and a sparse inverse map.
+        # The web-side client receives one sealed FD from the isolated driver.
+        cap = session / "capture"
+        cap.mkdir()
+        with (cap / "inverse384").open("xb") as f:
+            f.truncate(6 * 384 * 384 * 4)
+
+        def render_preview():
+            for _ in range(200):
+                if (cap / "request").is_file():
+                    break
+                time.sleep(0.005)
+            (cap / "request").unlink()
+            (cap / "panel-1.rgba8").write_bytes(bytes([48, 98, 117, 255]) * 4)
+            (cap / "panel-1.json").write_text(
+                json.dumps(
+                    {
+                        "width": 2,
+                        "height": 2,
+                        "viewports": [[0, 0, 2, 2]],
+                        "format": "RGBA8_SRGB",
+                    }
+                )
+            )
+
+        source = threading.Thread(target=render_preview)
+        source.start()
+        preview = req("preview")
+        source.join()
+        assert preview["width"] == 240 and preview["height"] == 230
+        assert base64.b64decode(preview["rgb"]) == bytes([48, 98, 117]) * (240 * 230)
         req("trace-start")
         req(
             "pose",
@@ -152,6 +183,7 @@ def run(binary, root):
         for x in hand
     )
     out = {
+        "optical_preview_matches_fixture": True,
         "production_accepted_connections": 0,
         "linked_endpoint_accepted_connections": 0,
         "unidentified_receiver_samples": 0,

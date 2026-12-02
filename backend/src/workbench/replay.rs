@@ -4,7 +4,10 @@ use std::{
     error::Error,
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::{
+        fd::AsFd,
+        unix::fs::{OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
 };
 use xr_component_ipc::{
@@ -333,6 +336,27 @@ impl Driver {
         Ok(())
     }
 }
+// Keep optical readback, encoding and large file I/O off the 800 Hz input loop.
+// This worker exists only while a request is in flight on this private session.
+fn capture_request(peer: SeqPacket, dir: PathBuf, preview: bool) {
+    let result = if preview {
+        recording::preview_frame(&dir).map(|(meta, file)| (meta, Some(file)))
+    } else {
+        recording::start(&dir)
+            .map(|meta| (meta, None))
+            .map_err(Into::into)
+    };
+    match result {
+        Ok((meta, file)) => {
+            let fd = file.as_ref().map(AsFd::as_fd);
+            let _ = peer.send(&json!({"ok":meta}), fd.as_slice());
+        }
+        Err(_) => {
+            let _ = peer.send_nowait(&json!({"error":"Optical capture unavailable"}));
+        }
+    }
+}
+
 fn serve() -> Result<()> {
     let dir = session()?;
     let head = wire::connect_private(&dir, "tracking.sock")?;
@@ -347,6 +371,7 @@ fn serve() -> Result<()> {
         let mut drv = Driver::new();
         let mut next = drv.start;
         let mut pending = None;
+        let mut capture: Option<std::thread::JoinHandle<()>> = None;
         while !drv.stop {
             until(next)?;
             let t = now();
@@ -361,25 +386,31 @@ fn serve() -> Result<()> {
                     }
                 }
             }
-            if let Some((sock, opened)) = &pending {
-                if t - opened > 200_000_000 {
-                    pending = None;
-                } else if sock.ready(0)? {
-                    if let Ok(Some(packet)) = sock.recv(0) {
+            if let Some((sock, opened)) = pending.take() {
+                if t - opened <= 200_000_000 {
+                    if !sock.ready(0)? {
+                        pending = Some((sock, opened));
+                    } else if let Ok(Some(packet)) = sock.recv(0) {
                         let req = packet.message;
-                        let answer = drv.command(
-                            req["op"].as_str().unwrap_or(""),
-                            req["args"].clone(),
-                            &dir,
-                            t,
-                        );
-                        let reply = match answer {
-                            Ok(v) => json!({"ok":v}),
-                            Err(e) => json!({"error":e.to_string()}),
-                        };
-                        let _ = sock.send_nowait(&reply);
+                        let op = req["op"].as_str().unwrap_or("");
+                        if matches!(op, "record" | "preview") {
+                            if capture.as_ref().is_some_and(|job| !job.is_finished()) {
+                                let _ = sock.send_nowait(&json!({"error":"Capture busy"}));
+                            } else {
+                                let session = dir.clone();
+                                let preview = op == "preview";
+                                capture = Some(std::thread::spawn(move || {
+                                    capture_request(sock, session, preview)
+                                }));
+                            }
+                        } else {
+                            let reply = match drv.command(op, req["args"].clone(), &dir, t) {
+                                Ok(v) => json!({"ok":v}),
+                                Err(e) => json!({"error":e.to_string()}),
+                            };
+                            let _ = sock.send_nowait(&reply);
+                        }
                     }
-                    pending = None;
                 }
             }
             drv.tick(&head, &hands, now(), &dir)?;
@@ -411,26 +442,21 @@ pub fn api(path: &str, body: &Value) -> io::Result<Value> {
     }
     let dir = session()?;
     let sock = wire::connect_private(&dir, "control.sock").map_err(io::Error::other)?;
-    sock.send(
-        &json!({"op":if matches!(op,"record"|"preview") {"status"}else{op},"args":body}),
-        &[],
-    )
-    .map_err(io::Error::other)?;
-    let v = sock
-        .recv(500)
+    sock.send(&json!({"op":op,"args":body}), &[])
+        .map_err(io::Error::other)?;
+    let packet = sock
+        .recv(if op == "preview" { 5000 } else { 1000 })
         .map_err(io::Error::other)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "replay busy"))?
-        .message;
-    if let Some(e) = v["error"].as_str() {
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "replay busy"))?;
+    if let Some(e) = packet.message["error"].as_str() {
         return Err(invalid(e));
     }
-    if v["ok"]["isolated"] != true && matches!(op, "preview" | "record") {
-        return Err(invalid("replay driver unavailable"));
-    }
-    match op {
-        "preview" => recording::preview(&dir).map_err(|e| io::Error::other(e.to_string())),
-        "record" => recording::start(&dir),
-        _ => Ok(v["ok"].clone()),
+    if op == "preview" {
+        recording::display_preview(packet)
+    } else if packet.fds.is_empty() {
+        Ok(packet.message["ok"].clone())
+    } else {
+        Err(invalid("unexpected replay descriptors"))
     }
 }
 pub fn cli(args: &[String]) -> Result<()> {
