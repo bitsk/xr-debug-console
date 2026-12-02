@@ -196,6 +196,11 @@ new = next(
 mark("drag", {"moved_m": math.dist(original, new), "before": original, "after": new})
 wait(12)
 mark("xingye", wm("SetAetherPreset", "xingye"))
+wait(13)
+# Open angular space for the action sheet for the native settings panel and subsequent action sheet.
+for window in wm()["windows"]:
+    if window["mapped"] and not window["minimized"]:
+        minimize(window)
 wait(14)
 setting_panel = sp.Popen(
     [
@@ -206,6 +211,14 @@ setting_panel = sp.Popen(
         os.environ.get("XR_SETTINGS_SOCKET", str(d / "settings.sock")),
     ]
 )
+wait(15.4)
+mark(
+    "settings-mapped",
+    {
+        "running": setting_panel.poll() is None,
+        "attached": any(c.get("endpoint") == "xr-settings" for c in wm()["components"]),
+    },
+)
 wait(16)
 try:
     mark("settings-convergence", settings("convergence", False))
@@ -214,10 +227,6 @@ except Exception as e:
 wait(17)
 setting_panel.terminate()
 setting_panel.wait(timeout=3)
-# Open angular space for the action sheet after inspecting the two full windows.
-for window in wm()["windows"]:
-    if window["mapped"] and not window["minimized"]:
-        minimize(window)
 wait(17.5)
 intent = pool.submit(dsh_controls)
 mark("dsh-text-request", ["xros_show_controls", "xros_companion_presence"])
