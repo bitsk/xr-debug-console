@@ -15,5 +15,21 @@
     "/ws/state",
     "/api/hands",
     "/api/session/{}/keyframe"
-  ]
+  ],
+  "workbench": {
+    "transport": "loopback HTTP, same-origin browser, operator bearer; authenticated POST for every data request",
+    "routes": [
+      "/api/connect",
+      "/api/settings",
+      "/api/desktop",
+      "/api/dsh",
+      "/api/synapse",
+      "/api/session",
+      "/api/files",
+      "/api/files/download",
+      "/api/replay/{action}",
+      "/api/terminal",
+      "/terminal"
+    ]
+  }
 }

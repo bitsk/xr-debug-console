@@ -1,4 +1,6 @@
+#[cfg(feature = "webrtc")]
 use super::util::*;
+#[cfg(feature = "webrtc")]
 use base64::Engine;
 use serde_json::{json, Value};
 use std::{
@@ -6,14 +8,18 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     sync::atomic::{AtomicUsize, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(feature = "webrtc")]
+use std::time::Instant;
+#[cfg(feature = "webrtc")]
 use tungstenite::{
     protocol::{Role, WebSocket, WebSocketConfig},
     Message,
 };
 pub struct Request {
     pub method: String,
+    #[cfg(feature = "webrtc")]
     pub target: String,
     pub path: String,
     pub headers: HashMap<String, String>,
@@ -81,6 +87,7 @@ impl Request {
         let path = target.split('?').next().unwrap().to_string();
         Ok(Self {
             method,
+            #[cfg(feature = "webrtc")]
             target,
             path,
             version,
@@ -129,6 +136,7 @@ impl Request {
         }
         Ok(format!("http://{authority}"))
     }
+    #[cfg(feature = "webrtc")]
     pub fn query(&self, key: &str) -> Option<&str> {
         self.target.split_once('?')?.1.split('&').find_map(|s| {
             let (k, v) = s.split_once('=')?;
@@ -185,6 +193,7 @@ impl Drop for Permit<'_> {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
+#[cfg(feature = "webrtc")]
 pub fn websocket(
     mut stream: TcpStream,
     r: &Request,
@@ -269,6 +278,7 @@ pub fn websocket(
     let _ = ws.close(None);
     Ok(())
 }
+#[cfg(feature = "webrtc")]
 pub fn proxy(stream: &mut TcpStream, r: &Request, token: &str) -> io::Result<()> {
     // The screen service is local; DHCP and public request names do not
     // determine its transport endpoint.
@@ -351,6 +361,7 @@ mod tests {
     fn request(host: String) -> Request {
         Request {
             method: "POST".into(),
+            #[cfg(feature = "webrtc")]
             target: "/api/preview".into(),
             path: "/api/preview".into(),
             headers: HashMap::from([("host".into(), host)]),

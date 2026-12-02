@@ -1,0 +1,24 @@
+[Unit]
+Description=Lumen local developer workbench
+After=graphical-session-pre.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/xr-debug-server --workbench
+Slice=xr-cognitive.slice
+Environment=XR_SESSION_SOCKET=/run/xr-lumen/control.sock
+LoadCredential=operator.token:xr-console-operator
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-%h/Videos -%h/.local/state/xr/logs
+InaccessiblePaths=-/var/lib/xr/calibration -/var/lib/xr-device-io -/run/xr-device-io -/mnt/vendor/persist
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,3 +1,7 @@
 usr/bin/xr-debug-server
 usr/lib/systemd/system/qiyu-debug.service
 usr/lib/systemd/system/qiyu-remote-video.service
+usr/lib/systemd/user/xr-debug-console.service
+usr/lib/systemd/system/xr-debug-pty.socket
+usr/lib/systemd/system/xr-debug-pty@.service
+usr/lib/sysusers.d/xr-debug-operator.conf

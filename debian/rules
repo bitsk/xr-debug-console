@@ -1,7 +1,7 @@
 #!/usr/bin/make -f
 include /usr/share/dpkg/default.mk
 export RUSTFLAGS = --remap-path-prefix=$(CURDIR)=/usr/src/xr-debug-console $(XR_DEBUG_TARGET_RUSTFLAGS)
-XR_DEBUG_CARGO_TARGET_DIR ?= target
+XR_DEBUG_CARGO_TARGET_DIR ?= $(or $(XR_CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),$(CURDIR)/target)
 XR_DEBUG_NATIVE = $(if $(filter pkg.xr-debug.server-only,$(DEB_BUILD_PROFILES)),0,1)
 RUST_TARGET_arm64 = aarch64-unknown-linux-gnu
 RUST_TARGET_amd64 = x86_64-unknown-linux-gnu
@@ -13,9 +13,13 @@ export CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER = riscv64-linux-gnu-gcc
 	dh $@ --buildsystem=none
 override_dh_auto_build-arch:
 	test -n "$(RUST_TARGET)"
-	cargo build --locked --offline --release --features webrtc --manifest-path backend/Cargo.toml --target $(RUST_TARGET) --target-dir $(XR_DEBUG_CARGO_TARGET_DIR)
+	cargo build --locked --offline --release $(if $(filter 0,$(XR_DEBUG_NATIVE)),,--features webrtc) --manifest-path backend/Cargo.toml --target $(RUST_TARGET) --target-dir $(XR_DEBUG_CARGO_TARGET_DIR)
 	if [ "$(DEB_HOST_ARCH)" = arm64 ] && [ "$(XR_DEBUG_NATIVE)" = 1 ]; then dh_auto_configure --buildsystem=cmake --sourcedirectory=native --builddirectory=build/native -- -DCMAKE_INSTALL_LIBDIR=lib/$(DEB_HOST_MULTIARCH) $(if $(XR_OPENVR_INCLUDE_DIR),-DXR_OPENVR_INCLUDE_DIR=$(XR_OPENVR_INCLUDE_DIR)) $(if $(XR_DEBUG_TOOLCHAIN),-DCMAKE_TOOLCHAIN_FILE=$(XR_DEBUG_TOOLCHAIN)) && cmake --build build/native; fi
 override_dh_auto_install:
+	install -D -m 644 systemd/xr-debug-console.service debian/tmp/usr/lib/systemd/user/xr-debug-console.service
+	install -D -m 644 systemd/xr-debug-pty.socket debian/tmp/usr/lib/systemd/system/xr-debug-pty.socket
+	install -D -m 644 systemd/xr-debug-pty@.service debian/tmp/usr/lib/systemd/system/xr-debug-pty@.service
+	install -D -m 644 systemd/xr-debug-operator.conf debian/tmp/usr/lib/sysusers.d/xr-debug-operator.conf
 	install -D -m 644 systemd/qiyu-debug.service debian/tmp/usr/lib/systemd/system/qiyu-debug.service
 	install -D -m 644 systemd/qiyu-remote-video.service debian/tmp/usr/lib/systemd/system/qiyu-remote-video.service
 	if [ "$(DEB_HOST_ARCH)" = arm64 ] && [ "$(XR_DEBUG_NATIVE)" = 1 ]; then python3 tools/prepare-gst-runtime.py --package "$(XR_GST_RUNTIME_DEB)" --output debian/gst-runtime; fi

@@ -8,10 +8,11 @@ crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "xr-debug-server"
-path = "src/console/main.rs"
-required-features = ["webrtc"]
+path = "src/main.rs"
 
 [dependencies]
+xr-component-ipc = { path = "../../xr-protocols/component-ipc", version = "=1.0.0" }
+xr-protocols = { path = "../../xr-protocols/protocols", version = "=1.0.0" }
 libc = "0.2.183"
 serde_json = "1.0.149"
 base64 = "0.22"

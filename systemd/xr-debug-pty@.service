@@ -1,0 +1,32 @@
+[Unit]
+Description=Isolated developer terminal
+
+[Service]
+ExecStart=/usr/bin/xr-debug-server --workbench --pty-worker
+DynamicUser=yes
+LoadCredential=terminal.token:xr-console-terminal
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+PrivateNetwork=yes
+PrivateIPC=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateUsers=yes
+ProtectHome=tmpfs
+ProtectSystem=strict
+ProtectProc=invisible
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=/run/user -/run/dbus -/run/systemd -/run/xr-device-io -/var/lib/xr -/mnt/vendor/persist
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+LockPersonality=yes
+RestrictSUIDSGID=yes
+UMask=0077
+RuntimeMaxSec=1h
+KillMode=control-group

@@ -1,13 +1,12 @@
-#![recursion_limit = "256"]
 mod control;
 mod controllers;
 mod hands;
-mod http;
+use crate::http;
 mod load;
 mod preview;
 mod screen;
 mod telemetry;
-mod util;
+use crate::util;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -349,7 +348,7 @@ fn capture_valid(p: &Path, screen: bool) -> bool {
         && b[5] == 1
         && u16::from_le_bytes([b[18], b[19]]) == 183
 }
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--relay-reader") {
         if args.len() != 4 {
@@ -592,10 +591,4 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = worker.join();
     }
     Ok(())
-}
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("mix-native-server: {e}");
-        std::process::exit(1);
-    }
 }
