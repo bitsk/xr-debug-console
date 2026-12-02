@@ -2,21 +2,19 @@
 const $ = id => document.getElementById(id);
 const video = $('video');
 const embedded = window.parent !== window;
-const appRoot = new URL('./', location.href);
-if (embedded) document.body.classList.add('embedded');
+const appRoot = new URL('/video/', location.origin);
+document.body.classList.toggle('embedded', embedded);
+$('player').hidden = !embedded;
+$('console-link').hidden = embedded;
 function parentMessage(type, value={}) {
   if (embedded) window.parent.postMessage({type, ...value}, location.origin);
 }
-let token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
-if (location.hash) window.history.replaceState(null, '', location.pathname + location.search);
-$('token-field').hidden = Boolean(token);
-const maintenance = new URL(location.href); maintenance.port = '8090'; maintenance.pathname = '/'; maintenance.search = ''; maintenance.hash = '';
-$('maintenance').href = maintenance.href;
+let token = '';
 let generation = 0, session = null, pc = null, previousInbound = null;
 let videoControl = null, starting = false;
 function renderControl() {
   if (!embedded) return;
-  const blocked=videoControl?.enabled!==true || videoControl.offline;
+  const blocked=!token || videoControl?.enabled!==true || videoControl.offline;
   if (!session && !pc && !starting) {
     $('start').disabled=blocked;
     if (blocked) {
@@ -84,7 +82,7 @@ function connection(text, live=false) {
 async function api(path, options={}) {
   const headers = {'Authorization': 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {})};
   const response = await fetch(new URL(path.replace(/^\//, ''), appRoot), {...options, headers, signal: AbortSignal.timeout(path === '/api/session' ? 22000 : 10000)});
-  if (response.status === 401) { $('token-field').hidden = false; throw Error('访问密钥无效'); }
+  if (response.status === 401) throw Error('请在调试台重新登录');
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
     let message = detail.error || ('服务返回 HTTP ' + response.status);
@@ -271,9 +269,7 @@ async function pollStats(epoch, id, peer) {
 $('controls').addEventListener('submit', async event => {
   event.preventDefault();
   if (session || pc || starting) return;
-  if (embedded && (videoControl?.enabled!==true || videoControl.offline)) { renderControl(); return; }
-  token = $('token').value.trim() || token;
-  if (!token) { $('token-field').hidden = false; $('token').focus(); return; }
+  if (!embedded || !token || videoControl?.enabled !== true) { renderControl(); return; }
   const requested = $('codec').value;
   const capabilities = RTCRtpReceiver.getCapabilities?.('video')?.codecs || [];
   const receiverCodecs = [...new Set(capabilities.map(c=>c.mimeType.toLowerCase().replace('video/','')).filter(c=>['h264','h265'].includes(c)))];
@@ -322,7 +318,7 @@ $('controls').addEventListener('submit', async event => {
       if (!/m=video [1-9]/.test(answer) || /a=inactive/.test(answer)) throw Error('浏览器拒绝视频编码协商');
       await api('/api/session/' + encodeURIComponent(id) + '/answer', {method:'POST', body:JSON.stringify({type:peer.localDescription.type, sdp:answer})});
       if (epoch !== generation) return;
-      $('stop').disabled = false; $('token-field').hidden = true;
+      $('stop').disabled = false;
       void pollIce(epoch, id, peer, new Set());
       let decoded = false;
       let nextStartupKeyframe = performance.now()+1500;
@@ -374,13 +370,13 @@ window.addEventListener('message', event => {
   if (data.type === 'mix-video-parent-ready') parentMessage('mix-video-ready');
   if (data.type === 'mix-video-auth' && typeof data.token === 'string' &&
       data.token.length >= 32 && data.token.length <= 512 && /^[\x21-\x7e]+$/.test(data.token)) {
-    token = data.token; $('token').value = ''; $('token-field').hidden = true;
+    token = data.token;
+    renderControl();
   }
   if (data.type === 'mix-video-stop') void stopSession(data.reason==='all-off'?'全部视频已关闭':data.reason==='screen-stop'?'屏幕流已关闭':'已切换到维护预览');
 });
 if (embedded) {
   renderControl();
-  $('token-field').hidden = true;
   new ResizeObserver(() => parentMessage('mix-video-size', {
     height: Math.ceil(document.querySelector('main').getBoundingClientRect().height)
   })).observe(document.querySelector('main'));

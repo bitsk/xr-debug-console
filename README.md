@@ -3,7 +3,9 @@
 MIX 的空间会话会启动用户服务 `xr-debug-console.service`。在同一私有 IPv4 网络打开头显地址的 `:8090` 端口，使用会话用户配置目录下 `xr-debug-console/operator.token` 中的令牌登录。首次启动生成 32 字节随机值，文件权限为 0600。实时监控按请求读取 Direct 完成时序；显示与相机预览仅在操作员打开预览时读取。开发者终端默认关闭。
 
 
-1.0 工作台由单个 `xr-debug-server --workbench` 提供，HTML、样式和脚本内置于二进制。用户服务运行在 `xr-cognitive.slice`。手工启动可指定 `--listen`、`--port` 和 `--token-file`；省略监听地址时使用回环。操作员在登录表单输入令牌，页面仅在内存中持有凭据。
+观测和管控共用 `xr-debug-server` 及同一侧栏。HTML、样式与脚本内置于服务。用户服务运行在 `xr-cognitive.slice`。手工启动可指定 `--listen`、`--port` 和 `--token-file`。默认监听回环。操作员在登录表单输入令牌，页面仅在内存中持有凭据。
+
+- **观测**包含 Direct 完成时序、Bento 指标、热控、3D 轨迹、左右手柄与光学手追，以及按需 WebRTC、JPEG 和相机矩阵。
 
 - **系统设置**通过 `xr-settingsd` 的实际 socket 读取和更改天象、伴生体、快照申请权限以及设备公开的无线、蓝牙、音频、背光和电源选项。最多显示 64 条私密快照申请审计结果。
 - **空间桌面**通过共享 `xr-component-ipc` 客户端执行启动、聚焦、关闭、布局、文本与会话剪贴板操作。WM 回执决定结果。可选的快照字段按需返回 A2XRUI 部件种类。提交增量来自 WM 的真实 SHM 计数。
@@ -11,7 +13,7 @@ MIX 的空间会话会启动用户服务 `xr-debug-console.service`。在同一�
 - **融合与运维**复用 Synapse 的五域握手、状态、冻结及唤醒请求。会话管理器返回可切换的已安装模式。页面按需读取两个切片的内存和累计 CPU 时间以及用户服务状态。独立虚拟回放的显式启动、800 Hz 输入、录制及关停流程见[隔离回放](docs/isolated-replay.md)。
 - **媒体与日志**默认提供用户的 Videos 和 XR 日志目录。服务器逐级打开本机目录并校验归属，拒绝符号链接及多硬链文件。上传和下载均流式传输。单次上传最多 512 MiB，完整写入后原子发布，同名文件保留。
 
-**开发者终端**默认关闭。启用时，管理员需将操作员加入 `xr-debug-operator`，为系统侧 PTY worker 和用户侧工作台分别提供同一独立的 `xr-console-terminal` 凭据，并显式启动 `xr-debug-pty.socket`。在工作台用户服务的 override 中追加 `LoadCredential=terminal.token:xr-console-terminal`，将 ExecStart 设为 `xr-debug-server --workbench --enable-terminal`。页面要求再次输入终端凭据，签发 15 秒有效的一次性 WebSocket 票据。PTY 由单独的无特权 DynamicUser 单元拥有，使用私有网络、IPC、设备与临时目录，隐藏普通会话 HOME、用户总线和原始设备目录。断开即回收 PTY 和 worker 控制组。DSH 的服务沙箱屏蔽 PTY 端点和工作台凭据目录。
+**开发者终端**默认关闭。启用时，管理员需将操作员加入 `xr-debug-operator`，为系统侧 PTY worker 和用户侧工作台分别提供同一独立的 `xr-console-terminal` 凭据，并显式启动 `xr-debug-pty.socket`。在工作台用户服务的 override 中追加 `LoadCredential=terminal.token:xr-console-terminal`，保留 ExecStart 的监听和令牌参数，并添加 `--enable-terminal`。页面要求再次输入终端凭据，签发 15 秒有效的一次性 WebSocket 票据。PTY 由单独的无特权 DynamicUser 单元拥有，使用私有网络、IPC、设备与临时目录，隐藏普通会话 HOME、用户总线和原始设备目录。断开即回收 PTY 和 worker 控制组。DSH 的服务沙箱屏蔽 PTY 端点和工作台凭据目录。
 
 使用 `backend/Cargo.toml` 的 release、offline、locked 构建，保留 `xr-protocols` 同级锁定检出。验证入口为 `tests/workbench.py RELEASE_DIR SETTINGS_BROKER`、`tests/terminal.py SERVER` 与 `tools/test-isolated-replay.py SERVER --scratch RUNTIME_DIR`。板端验收另外测量 RSS、CPU 和实际 72/90 Hz 呈现。
 
@@ -25,9 +27,9 @@ MIX 的空间会话会启动用户服务 `xr-debug-console.service`。在同一�
 - video/ 与 helpers/: 原生采集/编码、GPU 转换、相机与 OpenVR 观测工具。
 - api/: 从现有实现整理的接口索引，生产者 wire 合同由对应仓库维护。
 
-`python3 tools/build.py --sysroot /path/to/arm64/gstreamer/sysroot --output /new/build`
+离线验证使用 `xr-debug-server --offline --listen 127.0.0.1 --token-file /private/generated/token`。服务使用回环监听及本地凭据。
 
-生成的 debug/ 包把前端与服务放在一起，后端通过 XR_DEBUG_WEB_ROOT 指定开发目录的资源路径。离线验证使用 `xr-debug-server --offline --listen 127.0.0.1 --token-file /private/generated/token`；密钥按现有方式在本地生成，不进入 Git。摄像头来自生产者 tap；当前硬件编码、采集/解码/呈现统计边界保留。
+MIX 配置同时安装 `xr-debug-video`。系统管理器监听仅供会话用户连接的 Unix socket。请求屏幕流、JPEG 或相机时，`xr-debug-media` 负责读取现有相机生产者 tap 及 KMS 画面，使用同一组编码器租约。该进程在最后一次媒体请求后自动退出。媒体信令、遥测与管控均通过调试台的同一 HTTP 端口。
 
 相机/VR 时序观测 helper 可单独构建：`python3 tools/build_helpers.py --openvr-include /path/to/openvr/headers --output /new/helpers`，消费相邻 device-service 的采集 tap 头文件。`video/` 保留其原生编码/转换源码与历史配方，尚未统一成同一个便携构建入口。
 
@@ -37,7 +39,7 @@ MIX 的空间会话会启动用户服务 `xr-debug-console.service`。在同一�
 
 当前迁移不自动启用竞争采集、切换活动运行时或写设备启动分区；已有验证基线继续保留。
 
-依赖准备：设置专用 CARGO_HOME 后运行 tools/prepare-dependencies.sh；包构建复用同一缓存并使用 offline 模式。开发目录直接运行后端时，XR_DEBUG_WEB_ROOT 指定 frontend/；安装包默认读取 /usr/share/xr/debug。
+设置专用 CARGO_HOME 后运行 tools/prepare-dependencies.sh 准备依赖。包构建复用同一缓存并使用 offline 模式。
 
 ## 光学手追状态
 
@@ -54,7 +56,7 @@ MIX 的空间会话会启动用户服务 `xr-debug-console.service`。在同一�
 `openxr_joint_count=26` 说明已集成的标准接口布局，五掌骨的几何估计来源保持明确。
 
 仅更新服务端和网页时可使用标准构建 profile `pkg.xr-debug.server-only`，
-复用已准备的目标 GStreamer sysroot 和 Cargo 缓存，不重建未修改的视频/native helpers。
+该 profile 用于通用镜像与无媒体的开发验证。MIX 镜像使用完整打包。
 `XR_DEBUG_CARGO_TARGET_DIR`、`XR_DEBUG_TARGET_RUSTFLAGS`、`XR_CROSS_LIBDIR` 和
 `XR_CROSS_SHLIBS` 可提供交叉编译输入；默认完整构建仍包含原生工具。
 

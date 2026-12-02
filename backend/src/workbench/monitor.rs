@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use base64::Engine;
 use serde_json::{json, Value};
 use std::{
-    env,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
 };
 
 fn metric(line: &str, key: &str) -> Option<u64> {
@@ -15,7 +12,7 @@ fn metric(line: &str, key: &str) -> Option<u64> {
         .ok()
 }
 
-fn telemetry() -> io::Result<Value> {
+pub(crate) fn telemetry() -> io::Result<Value> {
     let status: Value = serde_json::from_slice(&fs::read("/run/xr-lumen/status.json")?)?;
     let mut f = File::open("/run/xr-lumen/native-0.log")?;
     let end = f.metadata()?.len();
@@ -75,24 +72,6 @@ fn telemetry() -> io::Result<Value> {
 pub fn read(body: &Value) -> io::Result<Value> {
     match body["action"].as_str() {
         Some("state") => telemetry(),
-        Some("display") => {
-            let runtime = env::var_os("XDG_RUNTIME_DIR")
-                .ok_or_else(|| io::Error::other("Session inactive"))?;
-            super::replay::optical_preview(&PathBuf::from(runtime).join("xr-monitor"))
-        }
-        Some("camera") => {
-            let slot = body["camera"]
-                .as_u64()
-                .filter(|v| *v < 6)
-                .ok_or_else(|| io::Error::other("Unknown camera"))?;
-            let (width, height, rgb) = xr_debug_native::camera_snapshot(
-                Path::new("/run/mix-camera-preview/frames.sock"),
-                slot as usize,
-            )?;
-            Ok(
-                json!({"width":width,"height":height,"rgb":base64::engine::general_purpose::STANDARD.encode(rgb)}),
-            )
-        }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Unknown monitor action",

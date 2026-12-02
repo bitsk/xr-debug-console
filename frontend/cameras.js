@@ -221,7 +221,7 @@
     generation++; clearTimeout(timer); request?.abort(); clearAll(document.hidden ? '页面已隐藏' : '等待新图像');
     if (running && !document.hidden) { revision = 0; loop(); }
   });
-  window.addEventListener('mix-video-off', () => { if(running) toggle.click(); });
+  window.addEventListener('mix-media-stop', () => { if(running) toggle.click(); });
   window.addEventListener('pagehide', () => { running = false; generation++; clearTimeout(timer); request?.abort(); clearAll('预览已停止'); });
   setInterval(() => {
     for (const row of rows) if (row.expires && performance.now() >= row.expires) clear(row, '图像已过期 · 等待新帧');

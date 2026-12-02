@@ -1,0 +1,21 @@
+[Unit]
+Description=On-demand read-only MIX display and camera tap
+Requires=xr-debug-media.socket
+After=xr-debug-media.socket
+
+[Service]
+ExecStart=/usr/libexec/xr-debug-media
+Environment=GST_PLUGIN_PATH_1_0=/usr/lib/aarch64-linux-gnu/xr/debug/gstreamer-1.0
+Environment=GST_REGISTRY=/run/xr-debug-media-registry/registry.bin
+RuntimeDirectory=xr-debug-media-registry mix-video-control
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ExecStopPost=/usr/bin/rm -f /run/xr-debug-media-registry/frames.sock
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SYS_ADMIN CAP_SYS_PTRACE
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+TimeoutStopSec=12

@@ -13,9 +13,9 @@
     <div><span class="eyebrow">QIYU MIX</span><h1>实时头显画面</h1></div>
     <span id="connection" role="status">尚未连接</span>
   </header>
-  <main>
+  <p id="console-link" hidden><a href="/">返回 MIX 空间调试台</a></p>
+  <main id="player" hidden>
     <form id="controls" class="panel">
-      <label id="token-field">访问密钥<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="设备上的观看密钥"></label>
       <div class="presets" aria-label="画质预设"><span>快速预设</span><button type="button" data-preset="fluid">流畅</button><button type="button" data-preset="detail">清晰</button><button type="button" data-preset="native">原生</button></div>
       <label>编码<select id="codec"><option value="auto">自动 · 优先 H.265</option><option value="h264" selected>H.264</option><option value="h265">H.265 · 不支持时回退</option></select></label>
       <label>画面<select id="eye"><option value="stereo">双眼并排</option><option value="left">单眼 · 左眼</option><option value="right">单眼 · 右眼</option></select></label>
@@ -75,7 +75,7 @@
     </section>
     </details>
     <details class="panel"><summary>服务端原始采集与编码统计</summary><pre id="server-stats">尚未收到</pre></details>
-    <footer><span>H.264 / H.265 / WebRTC · 画面断流时不标记为实时</span><a id="maintenance" href="/">维护调试台（JPEG 回退）</a></footer>
+    <footer><span>H.264 / H.265 / WebRTC · 画面断流时不标记为实时</span></footer>
   </main>
 </body>
 </html>

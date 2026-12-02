@@ -2,7 +2,7 @@
 Description=Isolated developer terminal
 
 [Service]
-ExecStart=/usr/bin/xr-debug-server --workbench --pty-worker
+ExecStart=/usr/bin/xr-debug-server --pty-worker
 DynamicUser=yes
 LoadCredential=terminal.token:xr-console-terminal
 StandardInput=socket

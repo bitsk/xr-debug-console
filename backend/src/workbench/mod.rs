@@ -2,12 +2,14 @@
 mod control;
 mod credential;
 mod device;
-mod monitor;
 mod dsh;
 mod files;
+pub(crate) mod monitor;
 pub mod replay;
 mod terminal;
 use crate::http::{self, Permit, Request};
+use crate::instrument::{self, Instrument};
+use base64::Engine;
 use serde_json::json;
 use std::{
     env, fs, io,
@@ -22,6 +24,8 @@ struct Server {
     connections: AtomicUsize,
     agent: AtomicUsize,
     terminal: Terminal,
+    instrument: Instrument,
+    hostnames: Vec<String>,
 }
 pub(super) fn secret_matches(expected: &str, offered: &str) -> bool {
     expected.len() == offered.len()
@@ -33,27 +37,68 @@ pub(super) fn secret_matches(expected: &str, offered: &str) -> bool {
 }
 fn asset(name: &str) -> Option<(&'static [u8], &'static str)> {
     Some(match name {
-        "/" | "/workbench.html" => (
-            &include_bytes!("../../../frontend/workbench.html")[..],
+        "/" | "/index.html" => (
+            include_bytes!("../../../frontend/index.html"),
             "text/html; charset=utf-8",
         ),
-        "/workbench.css" => (
-            include_bytes!("../../../frontend/workbench.css"),
+        "/style.css" => (
+            include_bytes!("../../../frontend/style.css"),
             "text/css; charset=utf-8",
         ),
-        "/workbench.js" => (
-            include_bytes!("../../../frontend/workbench.js"),
+        "/app.js" => (
+            include_bytes!("../../../frontend/app.js"),
+            "text/javascript",
+        ),
+        "/cameras.js" => (
+            include_bytes!("../../../frontend/cameras.js"),
+            "text/javascript",
+        ),
+        "/dashboard.js" => (
+            include_bytes!("../../../frontend/dashboard.js"),
+            "text/javascript",
+        ),
+        "/phase-video.js" => (
+            include_bytes!("../../../frontend/phase-video.js"),
+            "text/javascript",
+        ),
+        "/management.js" => (
+            include_bytes!("../../../frontend/management.js"),
             "text/javascript",
         ),
         "/replay.js" => (
             include_bytes!("../../../frontend/replay.js"),
             "text/javascript",
         ),
+        "/performance.html" => (
+            include_bytes!("../../../frontend/performance.html"),
+            "text/html; charset=utf-8",
+        ),
+        "/performance.js" => (
+            include_bytes!("../../../frontend/performance.js"),
+            "text/javascript",
+        ),
+        "/performance.css" => (
+            include_bytes!("../../../frontend/performance.css"),
+            "text/css; charset=utf-8",
+        ),
+        "/video/" => (
+            include_bytes!("../../../frontend/../video/web/index.html"),
+            "text/html; charset=utf-8",
+        ),
+        "/video/app.js" => (
+            include_bytes!("../../../frontend/../video/web/app.js"),
+            "text/javascript",
+        ),
+        "/video/style.css" => (
+            include_bytes!("../../../frontend/../video/web/style.css"),
+            "text/css; charset=utf-8",
+        ),
         _ => return None,
     })
 }
 fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(3)))?;
     let mut input = io::BufReader::new(stream.try_clone()?);
     let (mut request, length) = match Request::read_headers(&mut input) {
         Ok(r) => r,
@@ -61,7 +106,7 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
             return http::json_reply(&mut stream, 400, &json!({"error":"Invalid request"}), false)
         }
     };
-    let origin = match request.local_origin(stream.local_addr()?, &[]) {
+    let origin = match request.local_origin(stream.local_addr()?, &server.hostnames) {
         Ok(s) => s,
         Err(_) => {
             return http::json_reply(&mut stream, 403, &json!({"error":"Invalid host"}), false)
@@ -77,7 +122,7 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
     }
     if request.method == "GET" {
         if let Some((data, kind)) = asset(&request.path) {
-            return http::reply(&mut stream, 200, data, kind, false);
+            return http::reply(&mut stream, 200, data, kind, request.path == "/video/");
         }
         if request.path == "/terminal" {
             return server.terminal.websocket(stream, &request, &origin);
@@ -88,13 +133,50 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
         .get("authorization")
         .and_then(|x| x.strip_prefix("Bearer "))
         .unwrap_or("");
-    if !secret_matches(&server.token, offered) {
+    let authorized = if request.path == "/ws/state" {
+        let protocols = request
+            .headers
+            .get("sec-websocket-protocol")
+            .map(String::as_str)
+            .unwrap_or("");
+        let (mut state_protocol, mut operator) = (false, None);
+        for protocol in protocols.split(',').map(str::trim) {
+            if protocol == "xr-state" {
+                state_protocol = true;
+            } else if let Some(encoded) = protocol.strip_prefix("operator.") {
+                operator = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(encoded)
+                    .ok()
+                    .and_then(|v| String::from_utf8(v).ok());
+            }
+        }
+        state_protocol && operator.is_some_and(|token| secret_matches(&server.token, &token))
+    } else {
+        secret_matches(&server.token, offered)
+    };
+    if !authorized {
         return http::json_reply(
             &mut stream,
             401,
             &json!({"error":"Operator token required"}),
             false,
         );
+    }
+    if instrument::is_media_route(&request)
+        || matches!(
+            request.path.as_str(),
+            "/ws/state" | "/api/state" | "/api/hands"
+        )
+    {
+        if request.read_body(&mut input, length).is_err() {
+            return http::json_reply(
+                &mut stream,
+                400,
+                &json!({"error":"Invalid request body"}),
+                false,
+            );
+        }
+        return server.instrument.route(stream, &request, &origin);
     }
     if request.method != "POST" {
         return http::json_reply(&mut stream, 404, &json!({"error":"Unknown route"}), false);
@@ -184,7 +266,9 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
     }
 }
 fn token(path: Option<&std::path::Path>) -> io::Result<String> {
-    if let Some(path) = path { return credential::load(path); }
+    if let Some(path) = path {
+        return credential::load(path);
+    }
     let token = match env::var("XR_CONSOLE_TOKEN") {
         Ok(v) => {
             env::remove_var("XR_CONSOLE_TOKEN");
@@ -215,38 +299,72 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut listen = Ipv4Addr::LOCALHOST;
     let mut token_file = None;
     let mut debug_terminal = false;
+    let mut offline = false;
+    let mut replay = None;
+    let mut image = None;
+    let mut session = PathBuf::from("/run/xr-lumen-tracking/session.json");
     let mut it = args.iter();
     while let Some(k) = it.next() {
         match k.as_str() {
             "--listen" => listen = it.next().ok_or("missing IPv4 address")?.parse()?,
-            "--token-file" => token_file = Some(PathBuf::from(it.next().ok_or("missing token file")?)),
+            "--token-file" => {
+                token_file = Some(PathBuf::from(it.next().ok_or("missing token file")?))
+            }
             "--port" => port = it.next().ok_or("missing port")?.parse::<u16>()?,
             "--enable-terminal" => debug_terminal = true,
+            "--offline" => offline = true,
+            "--replay" => replay = Some(PathBuf::from(it.next().ok_or("missing replay path")?)),
+            "--image" => image = Some(PathBuf::from(it.next().ok_or("missing image path")?)),
+            "--session-file" => session = PathBuf::from(it.next().ok_or("missing session file")?),
             "--help" => {
-                println!("xr-debug-server --workbench [--listen IPv4] [--port PORT] [--token-file PATH] [--enable-terminal]");
+                println!("xr-debug-server [--listen IPv4] [--port PORT] [--token-file PATH] [--enable-terminal] [--offline] [--session-file PATH] [--replay PATH] [--image PATH]");
                 return Ok(());
             }
-            _ => return Err("unknown workbench option".into()),
+            _ => return Err("unknown server option".into()),
         }
     }
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
-    if !(listen.is_loopback() || listen.is_private() || listen.is_unspecified()) { return Err("private IPv4 listener required".into()); }
+    if !(listen.is_loopback() || listen.is_private() || listen.is_unspecified()) {
+        return Err("private IPv4 listener required".into());
+    }
+    let live = !offline && replay.is_none();
+    if live && image.is_some() {
+        return Err("historical image requires offline or replay mode".into());
+    }
+    let hostnames = fs::read_to_string("/etc/hostname").map_or_else(
+        |_| vec![],
+        |s| {
+            let name = s.trim().to_ascii_lowercase();
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+            {
+                vec![format!("{name}.local"), name]
+            } else {
+                vec![]
+            }
+        },
+    );
     let server = Arc::new(Server {
         token: token(token_file.as_deref())?,
         connections: AtomicUsize::new(0),
         agent: AtomicUsize::new(0),
         terminal: Terminal::new(debug_terminal)?,
+        hostnames,
+        instrument: Instrument::new(live, session, replay, image),
     });
     let listener = TcpListener::bind((listen, port))?;
     eprintln!(
-        "XR workbench listening on IPv4 port {}",
+        "XR debug console listening on IPv4 port {}",
         listener.local_addr()?.port()
     );
     for stream in listener.incoming() {
         let stream = stream?;
-        if !matches!(stream.peer_addr()?.ip(), std::net::IpAddr::V4(ip) if ip.is_loopback() || ip.is_private()) {
+        if !matches!(stream.peer_addr()?.ip(), std::net::IpAddr::V4(ip) if ip.is_loopback() || ip.is_private())
+        {
             continue;
         }
         // The count is reserved in this thread before accepting another connection.

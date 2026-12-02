@@ -5,7 +5,7 @@
   const evidence = {format:'mix-phase-video-observation-v1', physical_present_verified:false,
     device_performance_verified:false, started:new Date().toISOString(), samples:[], errors:[]};
   const rows = [];
-  let control = null, controlBusy = false, pollBusy = false, cpu = null;
+  let control = null, controlBusy = false, pollBusy = false, cpu = null, screenLive = false;
   function renderControl() {
     const notice=document.getElementById('video-control-notice');
     notice.hidden=control?.enabled===true;
@@ -18,7 +18,7 @@
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function api(path, method='GET', body, keepalive=false) {
     const t0=performance.now();
-    const response = await fetch(path, {method, cache:'no-store', headers:body?{'Content-Type':'application/json'}:{},
+    const response = await fetch(path, {method, cache:'no-store', headers:{...headers(), ...(body ? {'Content-Type':'application/json'} : {})},
       body:body?JSON.stringify(body):undefined, signal:keepalive?undefined:AbortSignal.timeout(10000), keepalive});
     const data = response.status===204 ? {} : await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -34,13 +34,19 @@
     detached(row);
     if(id) await api(`/api/cameras/webrtc/${id}`,'DELETE').catch(e=>{if(e.message!=='session_not_found')throw e;});
     row.server=null; row.state.textContent='已停止'; row.stats.textContent='编码器已释放（本路会话）';
+    await poll(true);
   }
   async function begin(row, restart=false) {
     if(row.busy)return;
     row.busy=true; row.state.textContent=restart?'正在重启':'正在启动'; updateButtons(row);
     try {
       if(restart) await stop(row);
+      const startingVersion = row.version;
       const created=await api('/api/cameras/webrtc','POST',{phase:row.phase,fps:Number(row.fps.value),bitrate:Number(row.bitrate.value)*1000000});
+      if (!watchingMedia() || row.version !== startingVersion) {
+        await api('/api/cameras/webrtc/' + created.data.id, 'DELETE', undefined, true);
+        return;
+      }
       row.id=created.data.id; row.server=created.data;
       const version=++row.version;
       row.pc=new RTCPeerConnection({iceServers:[]});
@@ -149,10 +155,13 @@
     evidence.samples.push({wall_time:new Date().toISOString(),phase:row.phase,server:{...s,rtp_sources:undefined,offer:undefined,ice:undefined},backend_cpu:evidence.backend_cpu,browser:{...current,dropped,rtt_ms:rtt,decode_ms:decodeMs,jitter_ms:jitterMs,dq_to_callback_estimate_ms:latency,clock_rtt_ms:span}});
     if(evidence.samples.length>900)evidence.samples.shift();
   }
-  async function poll(){
-    if(pollBusy)return;pollBusy=true;
+  async function poll(force = false){
+    if(pollBusy || !watchingMedia() || (!force && control && !screenLive && !rows.some(row => row.id)))return;pollBusy=true;
     try{
-      const [controlResult,phaseResult]=await Promise.all([api('/api/video-control'),api('/api/cameras/webrtc')]);
+      const [controlResult,phaseResult]=await Promise.all([
+        api('/api/video-control'),
+        rows.some(row => row.id) ? api('/api/cameras/webrtc') : { data: {} }
+      ]);
       control=controlResult.data;const phase=phaseResult.data;
       renderControl();
       const elapsed=cpu?(phase.server_monotonic_ns-cpu.time)/1e9:0;
@@ -162,7 +171,7 @@
       const owners=[...(control.leases||[]).map(x=>x.owner),
         ...(control.encoder_owners||[]).filter(x=>!x.managed).map(x=>`未管理进程 ${x.pid}`),
         ...(control.owner_scan_complete===false?['句柄扫描不完整']:[])].join('、') || '无';
-      controlLabel.textContent=control.offline?'离线预览 · 未访问设备':`${control.enabled?'允许启动':'手动关闭已锁定'} · 配额 ${control.leases.length}/${control.limit} · 占用 ${owners} · 调试进程 CPU ${fmt(cpuPercent)}%（单核=100%）${!control.enabled?` · ${control.release_confirmed?'编码器句柄已全部释放':'等待释放 / 存在其他占用'}`:''}`;
+      controlLabel.textContent=control.offline?'离线预览 · 未访问设备':`${control.enabled?'允许启动':'手动关闭已锁定'} · 配额 ${control.leases.length}/${control.limit} · 占用 ${owners}${Number.isFinite(cpuPercent) ? ` · 媒体进程 CPU ${fmt(cpuPercent)}%（单核=100%）` : ''}${!control.enabled?` · ${control.release_confirmed?'编码器句柄已全部释放':'等待释放 / 存在其他占用'}`:''}`;
       document.getElementById('video-resume').disabled=controlBusy || control.enabled || control.offline;
       document.getElementById('video-off').disabled=controlBusy || control.offline;
       document.getElementById('screen-stop').disabled=controlBusy || control.offline;
@@ -194,18 +203,37 @@
         document.getElementById('video-frame')?.contentWindow?.postMessage({type:'mix-video-stop',reason:'all-off'},location.origin);
       }
     }catch(e){controlLabel.textContent=e.message;}
-    finally{controlBusy=false;renderControl();await poll();}
+    finally{controlBusy=false;renderControl();await poll(true);}
   }
   document.getElementById('video-off').onclick=()=>configure('off');
   document.getElementById('video-resume').onclick=()=>configure('resume');
   document.getElementById('video-resume-screen').onclick=()=>configure('resume');
   document.getElementById('encoder-limit').onchange=e=>configure('limit',Number(e.target.value));
-  document.getElementById('screen-stop').onclick=async()=>{try{await api('/video/api/stop','POST',{});document.getElementById('video-frame')?.contentWindow?.postMessage({type:'mix-video-stop',reason:'screen-stop'},location.origin);await poll();}catch(e){controlLabel.textContent=e.message;}};
+  document.getElementById('screen-stop').onclick=async()=>{try{await api('/video/api/stop','POST',{});document.getElementById('video-frame')?.contentWindow?.postMessage({type:'mix-video-stop',reason:'screen-stop'},location.origin);await poll(true);}catch(e){controlLabel.textContent=e.message;}};
   document.getElementById('phase-export').onclick=()=>{
     const blob=new Blob([JSON.stringify(evidence,null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`mix-phase-video-${Date.now()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   };
-  window.addEventListener('pagehide',()=>rows.forEach(row=>{if(row.id){const id=row.id;detached(row);api(`/api/cameras/webrtc/${id}`,'DELETE',undefined,true).catch(()=>{});}}));
+  function stopAll() {
+    for (const row of rows) {
+      const id = row.id;
+      detached(row);
+      if (id) api(`/api/cameras/webrtc/${id}`, 'DELETE', undefined, true).catch(() => {});
+    }
+  }
+  window.addEventListener('mix-media-stop', stopAll);
+  window.addEventListener('mix-operator-ready', () => poll(true));
+  window.addEventListener('mix-view', () => { if (watchingMedia()) poll(true); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(true); });
+  window.addEventListener('message', event => {
+    if (event.origin !== location.origin || event.source !== document.getElementById('video-frame').contentWindow) return;
+    if (event.data?.type === 'mix-video-ready') renderControl();
+    if (event.data?.type === 'mix-video-status') {
+      const ended = screenLive && !event.data.live;
+      screenLive = event.data.live;
+      if (ended) poll(true);
+    }
+  });
   setInterval(()=>rows.forEach(row=>{if(row.lastPresent && performance.now()-row.lastPresent>500)row.video.hidden=true;}),200);
-  setInterval(poll,1000);poll();
+  setInterval(() => { if (control || screenLive || rows.some(row => row.id)) poll(); }, 1000);
 })();

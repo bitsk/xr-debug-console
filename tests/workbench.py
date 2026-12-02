@@ -59,7 +59,7 @@ def exercise(binaries, broker):
         assert any(line.strip() == "ready" for line in wm.stdout)
         syn = start(binaries / "xr-synapse", "serve", root / "synapse")
         settings = start(broker, "--wm", root / "scene", "--socket", root / "settings")
-        server = start(binaries / "xr-debug-server", "--workbench", "--port", "0")
+        server = start(binaries / "xr-debug-server", "--offline", "--port", "0")
         banner = server.stderr.readline()
         port = int(banner.split()[-1])
         for _ in range(150):
@@ -87,6 +87,22 @@ def exercise(binaries, broker):
                 )
             finally:
                 client.close()
+
+        def observation(path, headers=None):
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                client.request("GET", path, headers=headers or {})
+                response = client.getresponse()
+                return response.status, response.read()
+            finally:
+                client.close()
+
+        auth = {"Authorization": "Bearer " + token}
+        for path in ["/api/state", "/api/hands", "/ws/state", "/frame.jpg", "/api/cameras/frames"]:
+            assert observation(path)[0] == 401
+        assert json.loads(observation("/api/state", auth)[1])["mode"] == "offline"
+        assert observation("/frame.jpg", auth)[0] == 503
+        assert observation("/workbench.html", auth)[0] == 404
 
         assert api("device", {"action": "microphone"}, "")[0] == 401
         assert api("device", {"action": "haptic", "hand": "unknown"})[0] == 409

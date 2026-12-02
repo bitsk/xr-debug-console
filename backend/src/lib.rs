@@ -419,7 +419,10 @@ pub unsafe extern "C" fn mix_camera_run(c: *const Camera) {
                 }
             }
         }
-        match receive(sock.as_ref().unwrap(), &mut packet, |cred| cred.uid == libc::geteuid()) {
+        match receive(sock.as_ref().unwrap(), &mut packet, |cred| cred.uid == 0 && cred.pid > 0
+            && std::fs::read_to_string(format!("/proc/{}/cgroup", cred.pid))
+                .is_ok_and(|group| group.lines().any(|line|
+                    line == "0::/xr.slice/xr-realtime.slice/xr-lumen-tracking.service"))) {
             Ok(n) => {
                 let mut state = c.inner.lock().unwrap();
                 if let Err(e) = state.accept(&packet[..n]) {
@@ -803,42 +806,4 @@ fn camera_active(c: &Camera) -> bool {
 mod console {
     mod http;
     mod util;
-}
-
-/// Receive one RGB or grayscale preview from the board-owned shared producer.
-pub fn camera_snapshot(path: &std::path::Path, slot: usize) -> io::Result<(u32,u32,Vec<u8>)> {
-    if !video_allowed() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Preview disabled"));
-    }
-    let sock = open_socket(path)?;
-    let result = (|| {
-        let mut bytes = vec![0; MAX_PACKET];
-        let until = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < until {
-            // The user service maps only its own UID. Authenticate the kernel-stamped
-            // sender PID against the system manager's non-delegated tracking unit.
-            match receive(&sock, &mut bytes, |cred| {
-                cred.pid > 0 && std::fs::read_to_string(format!("/proc/{}/cgroup", cred.pid))
-                    .is_ok_and(|group| group.lines().any(|entry|
-                        entry == "0::/xr.slice/xr-realtime.slice/xr-lumen-tracking.service"))
-            }) {
-                Ok(n) => {
-                    if let Ok((id,f)) = parse(&bytes[..n],mono_ns()) {
-                        if stream_slot(id) != slot { continue; }
-                        let pixels = f.width as usize * f.height as usize;
-                        let count = pixels * if slot < 4 { 1 } else { 3 };
-                        let data = &bytes[n-count..n];
-                        let rgb = if slot < 4 { data.iter().flat_map(|v| [*v;3]).collect() }
-                            else { data.to_vec() };
-                        return Ok((f.width,f.height,rgb));
-                    }
-                }
-                Err(e) if matches!(e.kind(),io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock) => (),
-                Err(e) => return Err(e),
-            }
-        }
-        Err(io::Error::new(io::ErrorKind::TimedOut,"No fresh camera preview"))
-    })();
-    std::fs::remove_file(path)?;
-    result
 }

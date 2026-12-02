@@ -528,8 +528,9 @@ impl Session {
             .pipeline
             .set_state(gst::State::Playing)
             .map_err(|e| e.to_string())?;
+        let card = display_card().map_err(|e| format!("MIX display: {e}"))?;
         let mut cmd = Command::new(&program);
-        cmd.args([
+        cmd.arg("--card").arg(card).args([
             "--width",
             &o.width.to_string(),
             "--fps",
@@ -732,7 +733,7 @@ impl Session {
         self.stop.store(true, Ordering::Relaxed);
         self.keyframe_pipe = None;
         if let Some(c) = &mut self.capture {
-            stop_child(c, false);
+            stop_child(c);
             self.exit = c.try_wait().ok().flatten().and_then(|s| s.code());
         }
         let _ = self.pipeline.set_state(gst::State::Null);

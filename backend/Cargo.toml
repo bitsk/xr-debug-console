@@ -29,3 +29,8 @@ webrtc = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-sdp", "dep:gstrea
 panic = "abort"
 lto = true
 strip = true
+
+[[bin]]
+name = "xr-debug-media"
+path = "src/media.rs"
+required-features = ["webrtc"]

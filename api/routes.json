@@ -1,35 +1,36 @@
 {
   "schema": 1,
-  "kind": "source-derived route inventory; not a new runtime protocol version",
-  "routes": [
-    "/api/cameras",
-    "/api/cameras/frames",
-    "/api/cameras/webrtc",
-    "/api/preview",
-    "/api/session",
-    "/api/session/{}",
-    "/api/state",
-    "/api/stop",
-    "/api/video-control",
-    "/video/",
-    "/ws/state",
-    "/api/hands",
-    "/api/session/{}/keyframe"
+  "kind": "source-derived route inventory",
+  "transport": "Private IPv4 HTTP, same-origin checks and operator bearer. State WebSocket uses the same operator token; optional terminal uses a separate one-time ticket.",
+  "observations": [
+    "GET /api/state",
+    "GET /api/hands",
+    "GET /ws/state",
+    "GET /api/cameras",
+    "GET /api/cameras/frames",
+    "GET|POST /api/cameras/webrtc",
+    "GET|POST|DELETE /api/cameras/webrtc/{session}/...",
+    "GET|POST /api/preview",
+    "GET /frame.jpg",
+    "GET|POST /api/video-control",
+    "POST /video/api/session",
+    "GET|POST|DELETE /video/api/session/{session}/...",
+    "POST /video/api/stop",
+    "POST /api/monitor"
   ],
-  "workbench": {
-    "transport": "loopback HTTP, same-origin browser, operator bearer; authenticated POST for every data request",
-    "routes": [
-      "/api/connect",
-      "/api/settings",
-      "/api/desktop",
-      "/api/dsh",
-      "/api/synapse",
-      "/api/session",
-      "/api/files",
-      "/api/files/download",
-      "/api/replay/{action}",
-      "/api/terminal",
-      "/terminal"
-    ]
-  }
+  "management": [
+    "POST /api/connect",
+    "POST /api/settings",
+    "POST /api/desktop",
+    "POST /api/dsh",
+    "POST /api/synapse",
+    "POST /api/session",
+    "POST /api/device",
+    "POST /api/files",
+    "POST /api/files/upload",
+    "POST /api/files/download",
+    "POST /api/replay/{action}",
+    "POST /api/terminal",
+    "GET /terminal"
+  ]
 }

@@ -7,11 +7,13 @@ use std::{
         unix::{fs::MetadataExt, process::CommandExt},
     },
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 pub static STOP: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "webrtc")]
+#[allow(dead_code)] // Used only by the media executable.
 pub extern "C" fn shutdown(_: i32) {
     STOP.store(true, Ordering::Relaxed);
 }
@@ -73,11 +75,33 @@ pub fn trusted(p: &Path, uid: u32, private: bool) -> bool {
         m.is_file() && m.uid() == uid && m.mode() & if private { 0o077 } else { 0o022 } == 0
     })
 }
+#[cfg(feature = "webrtc")]
+#[allow(dead_code)] // Used only by the media executable.
+pub fn display_card() -> io::Result<std::path::PathBuf> {
+    let path = fs::canonicalize("/dev/dri/by-path/platform-ae01000.display-controller-card")?;
+    if path.parent() != Some(Path::new("/dev/dri"))
+        || !path.file_name().and_then(|name| name.to_str()).is_some_and(|name|
+            name.strip_prefix("card").is_some_and(|index| index.parse::<u32>().is_ok()))
+    {
+        return Err(io::Error::other("MIX display symlink does not name a DRM primary node"));
+    }
+    Ok(path)
+}
 pub fn safe_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() < 160
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+pub fn tracking_endpoint(kind: &str, path: &str) -> bool {
+    match kind {
+        "head" => path == "/run/xr-lumen-tracking/head-pose/tracking.sock"
+            || path.strip_prefix("/run/a081-qvr-pose-")
+                .and_then(|s| s.strip_suffix("/tracking.sock")).is_some_and(safe_id),
+        "controller" => path.strip_prefix("/run/a081-controller-pose-")
+            .and_then(|s| s.strip_suffix("/tracking.sock")).is_some_and(safe_id),
+        _ => false,
+    }
 }
 pub fn session(path: &Path) -> Option<Value> {
     if !trusted(path, 0, false) {
@@ -114,6 +138,7 @@ pub fn tail_json(p: &Path) -> Vec<Value> {
         .collect()
 }
 pub fn user_child(cmd: &mut Command) {
+    if unsafe { libc::geteuid() } != 0 { return; }
     unsafe {
         cmd.pre_exec(|| {
             if libc::setgroups(0, std::ptr::null()) != 0
@@ -126,25 +151,11 @@ pub fn user_child(cmd: &mut Command) {
         });
     }
 }
-pub fn stop_child(child: &mut Child, user: bool) {
+pub fn stop_child(child: &mut Child) {
     if child.try_wait().ok().flatten().is_some() {
         return;
     }
-    let signal = |pid: u32, sig: i32| {
-        if user {
-            let mut c = Command::new(std::env::current_exe().unwrap());
-            c.args(["--signal-child", &pid.to_string(), &sig.to_string()])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            user_child(&mut c);
-            let _ = c.status();
-        } else {
-            unsafe {
-                libc::kill(pid as i32, sig);
-            }
-        }
-    };
-    signal(child.id(), libc::SIGTERM);
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let end = Instant::now() + Duration::from_secs(2);
     while Instant::now() < end {
         if child.try_wait().ok().flatten().is_some() {
@@ -152,7 +163,7 @@ pub fn stop_child(child: &mut Child, user: bool) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    signal(child.id(), libc::SIGKILL);
+    let _ = child.kill();
     let _ = child.wait();
 }
 pub fn readable(fd: i32, ms: i32) -> bool {

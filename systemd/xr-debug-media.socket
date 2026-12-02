@@ -1,0 +1,13 @@
+[Unit]
+Description=Local MIX debug media activation socket
+
+[Socket]
+ListenStream=/run/xr-debug-media/control.sock
+SocketUser=mix
+SocketGroup=mix
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

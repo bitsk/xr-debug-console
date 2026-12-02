@@ -1,7 +1,6 @@
 use super::{control::Control, util::*};
 use serde_json::{json, Value};
 use std::{
-    fs,
     io::{self, Read},
     os::fd::AsRawFd,
     path::PathBuf,
@@ -19,12 +18,11 @@ struct State {
 }
 pub struct Preview {
     state: Mutex<State>,
-    capture: Option<PathBuf>,
-    image: Option<PathBuf>,
+    capture: PathBuf,
     control: Control,
 }
 impl Preview {
-    pub fn new(capture: Option<PathBuf>, image: Option<PathBuf>, control: Control) -> Arc<Self> {
+    pub fn new(capture: PathBuf, control: Control) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State {
                 profile: json!({"width":960,"fps":5,"quality":65}),
@@ -36,7 +34,6 @@ impl Preview {
                 meta: json!({"state":"unavailable"}),
             }),
             capture,
-            image,
             control,
         })
     }
@@ -70,49 +67,19 @@ impl Preview {
         v["age_ms"] = age(s.last, now());
         v["encoding"] = json!("JPEG / CPU");
         v["atomic_snapshot"] = json!(false);
-        v["source"] = json!(if self.image.is_some() {
-            "recorded-image"
-        } else if self.capture.is_some() {
-            "live-kms"
-        } else {
-            "unavailable"
-        });
+        v["source"] = json!("live-kms");
         v
     }
     pub fn frame(&self) -> Option<Arc<Vec<u8>>> {
         let mut s = self.state.lock().unwrap();
         s.touched = now();
-        if self.image.is_some() || fresh(s.last, now(), 2_000_000_000) {
+        if fresh(s.last, now(), 2_000_000_000) {
             s.jpeg.clone()
         } else {
             None
         }
     }
-    pub fn mime(&self) -> &'static str {
-        if self
-            .image
-            .as_ref()
-            .is_some_and(|p| p.extension().is_some_and(|s| s.eq_ignore_ascii_case("png")))
-        {
-            "image/png"
-        } else {
-            "image/jpeg"
-        }
-    }
     fn run(self: Arc<Self>) {
-        if let Some(path) = &self.image {
-            if let Ok(b) = fs::read(path) {
-                if b.starts_with(&[0xff, 0xd8]) || b.starts_with(b"\x89PNG\r\n\x1a\n") {
-                    let mut s = self.state.lock().unwrap();
-                    s.jpeg = Some(Arc::new(b));
-                    s.last = now();
-                    s.sequence = 1;
-                    s.meta = json!({"state":"recorded","actual_fps":0,"resized":false});
-                }
-            }
-            return;
-        }
-        let Some(capture) = &self.capture else { return };
         while !stopped() {
             let (profile, generation, touched) = {
                 let s = self.state.lock().unwrap();
@@ -128,17 +95,28 @@ impl Preview {
                 pause(200);
                 continue;
             }
-            let mut cmd = Command::new(capture);
-            cmd.args([
-                "--width",
-                &number(&profile["width"]).to_string(),
-                "--fps",
-                &number(&profile["fps"]).to_string(),
-                "--quality",
-                &number(&profile["quality"]).to_string(),
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            let card = match display_card() {
+                Ok(card) => card,
+                Err(error) => {
+                    self.state.lock().unwrap().meta =
+                        json!({"state":"unavailable","error":error.to_string()});
+                    pause(200);
+                    continue;
+                }
+            };
+            let mut cmd = Command::new(&self.capture);
+            cmd.arg("--card")
+                .arg(card)
+                .args([
+                    "--width",
+                    &number(&profile["width"]).to_string(),
+                    "--fps",
+                    &number(&profile["fps"]).to_string(),
+                    "--quality",
+                    &number(&profile["quality"]).to_string(),
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
             if let Ok(mut child) = cmd.spawn() {
                 let mut stdout = child.stdout.take().unwrap();
                 let mut pending = vec![];
@@ -216,7 +194,7 @@ impl Preview {
                         break;
                     }
                 }
-                stop_child(&mut child, false);
+                stop_child(&mut child);
             }
             let mut s = self.state.lock().unwrap();
             s.jpeg = None;

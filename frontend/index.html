@@ -17,7 +17,19 @@
 </div>
 
 <!-- 左侧悬浮玻璃侧栏 (Spatial Floating Dock) -->
-<nav class="rail" aria-label="工作区导航">
+<section id="login-shell" class="login-shell" aria-labelledby="login-title">
+  <form id="login" class="panel login-card" autocomplete="off">
+    <h1 id="login-title">MIX 空间调试台</h1>
+    <label class="field" for="token">
+      <span class="field-label">局域网操作员令牌</span>
+      <input id="token" type="password" required minlength="32" autocomplete="off">
+    </label>
+    <button type="submit" class="btn-primary">连接头显会话</button>
+    <output id="login-error" class="form-error" role="alert"></output>
+  </form>
+</section>
+
+<nav class="rail" hidden aria-label="工作区导航">
   <a class="rail-brand" href="#workspace">
     <span class="brand-mark">
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17V7l8 5 8-5v10"/><path d="M12 12v9"/><path d="M20 7l-8-4-8 4"/></svg>
@@ -49,6 +61,17 @@
     </a>
   </div>
 
+  <div class="rail-group">
+    <div class="rail-label">系统管控</div>
+    <button type="button" class="nav-link nav-view" data-view-target="settings" title="系统设置" aria-label="系统设置"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span><span>系统设置</span></button>
+    <button type="button" class="nav-link nav-view" data-view-target="desktop" title="空间桌面" aria-label="空间桌面"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span>空间桌面</span></button>
+    <button type="button" class="nav-link nav-view" data-view-target="agent" title="知微 DSH" aria-label="知微 DSH"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4z"/></svg></span><span>知微 DSH</span></button>
+    <button type="button" class="nav-link nav-view" data-view-target="session" title="设备与灵犀" aria-label="设备与灵犀"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></span><span>设备与灵犀</span></button>
+    <button type="button" class="nav-link nav-view" data-view-target="files" title="文件与日志" aria-label="文件与日志"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span><span>文件与日志</span></button>
+    <button type="button" class="nav-link nav-view" data-view-target="replay" title="隔离回放与录屏" aria-label="隔离回放与录屏"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg></span><span>隔离回放与录屏</span></button>
+    <button type="button" class="nav-link nav-view" data-view-target="terminal" title="开发者终端" aria-label="开发者终端" hidden><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 17l6-5-6-5M12 19h8"/></svg></span><span>开发者终端</span></button>
+  </div>
+
   <div class="rail-foot">
     <div class="rail-device"><span class="dot" id="rail-dot"></span> <b>Qiyu MIX · A081</b></div>
     <small id="kernel-version">SM8250 · 只读遥测</small>
@@ -60,7 +83,7 @@
 </nav>
 
 <!-- 顶部毛玻璃导航栏 -->
-<header class="topbar">
+<header class="topbar" hidden>
   <div class="topbar-left">
     <div class="brand">
       <b>M<span>↗</span></b>
@@ -77,11 +100,13 @@
     <span id="connection" class="conn-text">等待数据</span>
     <span id="ws-bound" class="pill subtle mono" title="WebSocket 传输年龄保守上界">WS — ms</span>
     <button id="theme" type="button" class="btn-glass" title="切换明暗主题" aria-label="切换明暗主题">◐ 主题</button>
+    <button id="disconnect" type="button" class="btn-glass">退出登录</button>
     <button id="export" type="button" class="btn-primary">导出快照 ↗</button>
   </div>
 </header>
 
-<main id="workspace">
+<main id="workspace" hidden>
+<div id="observations">
   <!-- Bento KPI 遥测矩阵：微光卡片 + 大字距等宽读数 -->
   <section class="hud-ribbon overview-strip" aria-label="核心遥测指标带">
     <div class="hud-cell" data-accent="emerald">
@@ -110,7 +135,7 @@
     <div class="hud-cell" data-accent="cyan">
       <div class="hud-cell-head">
         <span class="hud-title">显示扫描 / VR</span>
-        <span class="hud-tag" id="native-mode">DRM / SteamVR</span>
+        <span class="hud-tag" id="native-mode">DRM / Direct</span>
       </div>
       <div class="hud-cell-main">
         <strong id="native-scan">—</strong>
@@ -188,7 +213,7 @@
                 <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="20" height="14" rx="4"/><circle cx="8.5" cy="12" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/></svg>
               </span>
               <strong id="video-standby-title">实时 WebRTC 视频流未开启</strong>
-              <p id="video-standby-desc">当前处于离线或回放模式，独立 8091 视频服务未连接。可切换至 JPEG 维护回退查看静态或历史画面。</p>
+              <p id="video-standby-desc">播放器载入后可开始观看，也可切换至 JPEG。</p>
               <button type="button" id="standby-switch-jpeg" class="btn-glass">切换到 JPEG / 历史画面</button>
             </div>
           </div>
@@ -546,7 +571,7 @@
       </section>
 
       <section class="panel chart-panel chart-hero" data-cat="display">
-        <div class="panel-head"><div><h3><span class="hero-badge">CORE</span> 设备原生帧率</h3><p>显示扫描 / SteamVR 帧索引 / 应用提交</p></div><span class="unit">Hz / fps</span></div>
+        <div class="panel-head"><div><h3><span class="hero-badge">CORE</span> 设备原生帧率</h3><p>显示扫描 / Direct 完成 / SteamVR 帧索引 / 应用提交</p></div><span class="unit">Hz / fps</span></div>
         <canvas id="native-frame-rates" role="img" aria-label="设备原生帧率时序图"></canvas>
         <div id="native-frame-rates-legend" class="chart-legend"></div>
       </section>
@@ -558,8 +583,8 @@
       </section>
 
       <section class="panel chart-panel" data-cat="display">
-        <div class="panel-head"><div><h3>SteamVR 帧耗时</h3><p>合成 GPU / 合成 CPU / Present 调用 / 等待 Present</p></div><span class="unit">ms</span></div>
-        <canvas id="compositor-timing" role="img" aria-label="SteamVR 帧耗时时序图"></canvas>
+        <div class="panel-head"><div><h3>合成器帧耗时</h3><p>Direct GPU 完成 / SteamVR 合成 GPU、CPU / Present</p></div><span class="unit">ms</span></div>
+        <canvas id="compositor-timing" role="img" aria-label="合成器帧耗时时序图"></canvas>
         <div id="compositor-timing-legend" class="chart-legend"></div>
       </section>
 
@@ -643,11 +668,21 @@
     <span>MIX STUDIO · SPATIAL DIAGNOSTIC WORKBENCH</span>
     <span id="footer-state">等待连接</span>
   </footer>
+</div>
+  <section id="management" hidden aria-labelledby="management-heading">
+    <div class="management-heading">
+      <h1 id="management-heading"></h1>
+      <button type="button" id="refresh" class="btn-secondary">刷新</button>
+    </div>
+    <p id="notice" class="notice-banner" role="status"></p>
+    <div id="panel"></div>
+  </section>
 </main>
 
 <script src="dashboard.js"></script>
 <script src="app.js"></script>
 <script src="cameras.js"></script>
 <script src="phase-video.js"></script>
+<script type="module" src="management.js"></script>
 </body>
 </html>

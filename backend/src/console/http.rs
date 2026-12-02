@@ -1,8 +1,7 @@
-#[cfg(feature = "webrtc")]
 use super::util::*;
-#[cfg(feature = "webrtc")]
 use base64::Engine;
 use serde_json::{json, Value};
+use std::time::Instant;
 use std::{
     collections::HashMap,
     io::{self, BufRead, Read, Write},
@@ -10,16 +9,12 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
-#[cfg(feature = "webrtc")]
-use std::{io::BufReader, time::Instant};
-#[cfg(feature = "webrtc")]
 use tungstenite::{
     protocol::{Role, WebSocket, WebSocketConfig},
     Message,
 };
 pub struct Request {
     pub method: String,
-    #[cfg(feature = "webrtc")]
     pub target: String,
     pub path: String,
     pub headers: HashMap<String, String>,
@@ -27,14 +22,6 @@ pub struct Request {
     pub version: String,
 }
 impl Request {
-    #[cfg(feature = "webrtc")]
-    pub fn read(stream: &TcpStream) -> io::Result<Self> {
-        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-        let mut r = BufReader::new(stream.try_clone()?);
-        let (mut request, length) = Self::read_headers(&mut r)?;
-        request.read_body(&mut r, length)?;
-        Ok(request)
-    }
     pub fn read_headers(r: &mut impl BufRead) -> io::Result<(Self, usize)> {
         let mut lines = vec![];
         let mut total = 0;
@@ -92,7 +79,6 @@ impl Request {
         Ok((
             Self {
                 method,
-                #[cfg(feature = "webrtc")]
                 target,
                 path,
                 version,
@@ -151,6 +137,7 @@ impl Request {
         Ok(format!("http://{authority}"))
     }
     #[cfg(feature = "webrtc")]
+    #[allow(dead_code)] // Used only by the media executable.
     pub fn query(&self, key: &str) -> Option<&str> {
         self.target.split_once('?')?.1.split('&').find_map(|s| {
             let (k, v) = s.split_once('=')?;
@@ -159,13 +146,12 @@ impl Request {
     }
 }
 pub fn reply(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     status: u16,
     body: &[u8],
     kind: &str,
     embedded: bool,
 ) -> io::Result<()> {
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let reason = match status {
         200 => "OK",
         201 => "Created",
@@ -182,7 +168,7 @@ pub fn reply(
     write!(stream,"HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors {}\r\n\r\n",body.len(),if embedded{"'self'"}else{"'none'"})?;
     stream.write_all(body)
 }
-pub fn json_reply(s: &mut TcpStream, status: u16, v: &Value, embedded: bool) -> io::Result<()> {
+pub fn json_reply(s: &mut impl Write, status: u16, v: &Value, embedded: bool) -> io::Result<()> {
     reply(
         s,
         status,
@@ -207,7 +193,6 @@ impl Drop for Permit<'_> {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
-#[cfg(feature = "webrtc")]
 pub fn websocket(
     mut stream: TcpStream,
     r: &Request,
@@ -244,7 +229,7 @@ pub fn websocket(
     }
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    write!(stream,"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",tungstenite::handshake::derive_accept_key(key.as_bytes()))?;
+    write!(stream,"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: xr-state\r\nSec-WebSocket-Accept: {}\r\n\r\n",tungstenite::handshake::derive_accept_key(key.as_bytes()))?;
     let config = WebSocketConfig::default()
         .max_message_size(Some(256))
         .max_frame_size(Some(256));
@@ -292,90 +277,12 @@ pub fn websocket(
     let _ = ws.close(None);
     Ok(())
 }
-#[cfg(feature = "webrtc")]
-pub fn proxy(stream: &mut TcpStream, r: &Request, token: &str) -> io::Result<()> {
-    // The screen service is local; DHCP and public request names do not
-    // determine its transport endpoint.
-    let address = "127.0.0.1";
-    let route = r.path.strip_prefix("/video").unwrap_or("");
-    let public =
-        r.method == "GET" && matches!(route, "/" | "/index.html" | "/app.js" | "/style.css");
-    let parts: Vec<_> = route.trim_start_matches('/').split('/').collect();
-    let session = parts.len() >= 3
-        && parts[0] == "api"
-        && parts[1] == "session"
-        && parts[2].len() >= 16
-        && parts[2].len() <= 64
-        && safe_id(parts[2]);
-    let allowed = public
-        || (r.method == "POST" && matches!(route, "/api/session" | "/api/stop"))
-        || session
-            && ((r.method == "DELETE" && parts.len() == 3)
-                || (parts.len() == 4
-                    && ((r.method == "GET" && matches!(parts[3], "ice" | "stats"))
-                        || (r.method == "POST"
-                            && matches!(parts[3], "ice" | "answer" | "keyframe")))));
-    if !allowed {
-        return json_reply(
-            stream,
-            404,
-            &json!({"error":"unknown_video_endpoint"}),
-            true,
-        );
-    }
-    let addr = format!("{address}:8091")
-        .parse()
-        .map_err(io::Error::other)?;
-    let mut remote = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
-    remote.set_read_timeout(Some(Duration::from_secs(12)))?;
-    remote.set_write_timeout(Some(Duration::from_secs(3)))?;
-    write!(remote,"{} {} HTTP/1.1\r\nHost: {address}:8091\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",r.method,route,r.body.len())?;
-    if !public {
-        write!(remote, "Authorization: Bearer {token}\r\n")?;
-    }
-    remote.write_all(b"\r\n")?;
-    remote.write_all(&r.body)?;
-    let mut reader = BufReader::new(remote);
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
-    let status = line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| io::Error::other("upstream status"))?;
-    let mut mime = "application/json".to_string();
-    let mut total = 0;
-    loop {
-        line.clear();
-        reader.by_ref().take(16385).read_line(&mut line)?;
-        total += line.len();
-        if total > 16384 || line.is_empty() {
-            return Err(io::Error::other("upstream headers"));
-        }
-        if line == "\r\n" {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("content-type") {
-                mime = v.trim().to_string();
-            }
-        }
-    }
-    let mut b = vec![];
-    reader.take(1048577).read_to_end(&mut b)?;
-    if b.len() > 1048576 {
-        return Err(io::Error::other("upstream response too large"));
-    }
-    reply(stream, status, &b, &mime, true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     fn request(host: String) -> Request {
         Request {
             method: "POST".into(),
-            #[cfg(feature = "webrtc")]
             target: "/api/preview".into(),
             path: "/api/preview".into(),
             headers: HashMap::from([("host".into(), host)]),

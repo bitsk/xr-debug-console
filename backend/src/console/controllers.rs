@@ -1,35 +1,21 @@
 use super::util::*;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 const AGE: u64 = 100_000_000;
 const STATUS_AGE: u64 = 1_500_000_000;
 pub fn selection(config: &Path) -> Option<Value> {
-    for p in [
-        config.to_path_buf(),
-        PathBuf::from("/run/mix-vr-shell-controller/session.json"),
-    ] {
-        let Some(d) = session(&p) else { continue };
-        let trial = d["trial"].as_str().unwrap_or("");
-        let endpoint = d["controller_pose_socket"].as_str().unwrap_or("");
-        let raw = d["raw"].as_str().unwrap_or("");
-        let raw_valid = raw.starts_with("/opt/")
-            && raw.ends_with(&format!("/tracking/runs/{trial}"))
-            && !Path::new(raw).components().any(|part| matches!(part,
-                std::path::Component::ParentDir | std::path::Component::CurDir));
-        if d["controller_plan"].is_null()
-            || !trial.starts_with("vr-shell-")
-            || !safe_id(trial)
-            || !raw_valid
-            || !endpoint
-                .strip_prefix("/run/a081-controller-pose-")
-                .and_then(|s| s.strip_suffix("/tracking.sock"))
-                .is_some_and(safe_id)
-        {
-            continue;
-        }
-        return Some(d);
-    }
-    None
+    let d = session(config)?;
+    let trial = d["trial"].as_str()?;
+    let endpoint = d["controller_pose_socket"].as_str()?;
+    let raw = d["raw"].as_str()?;
+    let raw_path = Path::new(raw);
+    let production_raw = format!("/run/xr-lumen-tracking/{trial}-tracking");
+    let raw_valid = (raw == production_raw || (raw.starts_with("/opt/")
+        && raw.ends_with(&format!("/tracking/runs/{trial}"))))
+        && !raw_path.components().any(|part| matches!(part,
+            std::path::Component::ParentDir | std::path::Component::CurDir));
+    (!d["controller_plan"].is_null() && trial.starts_with("vr-shell-") && safe_id(trial)
+        && raw_valid && tracking_endpoint("controller", endpoint)).then_some(d)
 }
 pub fn decode(p: &[u8]) -> Option<Value> {
     if p.len() != 96
@@ -193,8 +179,8 @@ impl Controllers {
         } else {
             "not_started"
         };
-        json!((0..2).map(|h|{let status=&self.statuses[h];let pose=&self.poses[h];let empty=Value::Null;let p=if connected{&self.packets[h]}else{&empty};let status_fresh=connected&&fresh(number(&status["observed_boot_ns"]),boot,STATUS_AGE);let flags=number(&p["flags"]);let live=connected&&fresh(number(&p["sample_ns"]),now,AGE)&&fresh(number(&p["send_ns"]),now,AGE)&&number(&p["sample_ns"])<=number(&p["send_ns"]);let clock_ok=live&&flags&8!=0;let awake=status_fresh&&status["ctrl_state"]==5&&status["tracking_enabled"]==true;let norm=p["orientation"].as_array().filter(|a|a.len()==4).map(|a|a.iter().map(|x|x.as_f64().unwrap_or(f64::NAN).powi(2)).sum::<f64>());let valid=clock_ok&&awake&&flags&31==31&&p["coordinate_profile"]==1&&p["confidence"].as_f64().unwrap_or(0.0)>=0.1&&norm.is_some_and(|n|(n-1.0).abs()<0.01);
+        json!((0..2).map(|h|{let status=&self.statuses[h];let pose=&self.poses[h];let empty=Value::Null;let p=if connected{&self.packets[h]}else{&empty};let status_fresh=connected&&fresh(number(&status["observed_boot_ns"]),boot,STATUS_AGE);let flags=number(&p["flags"]);let live=connected&&fresh(number(&p["sample_ns"]),now,AGE)&&fresh(number(&p["send_ns"]),now,AGE)&&number(&p["sample_ns"])<=number(&p["send_ns"]);let clock_ok=live&&flags&8!=0;let awake=flags&1!=0;let norm=p["orientation"].as_array().filter(|a|a.len()==4).map(|a|a.iter().map(|x|x.as_f64().unwrap_or(f64::NAN).powi(2)).sum::<f64>());let valid=clock_ok&&awake&&flags&31==31&&p["coordinate_profile"]==1&&p["confidence"].as_f64().unwrap_or(0.0)>=0.1&&norm.is_some_and(|n|(n-1.0).abs()<0.01);
  let mut c=packet_controls(p).unwrap_or_else(||json!({}));let mut mask=number(&c["valid_mask"])&31;let observed=number(&c["observation_monotonic_ns"]);let limit=number(&c["max_age_ns"]).min(AGE);let limit=if c["max_age_ns"].is_null(){AGE}else{limit};if !connected||c["input_mode"]!="live"||!fresh(observed,now,AGE)||c["stock_enable"]!=true{mask=0;}for(field,bits)in[("mode1_receipt_monotonic_ns",15),("joystick_receipt_monotonic_ns",16)]{if !fresh(number(&c[field]),now,limit){mask&=!bits;}}
- let sf=|key:&str|if status_fresh{status[key].clone()}else{Value::Null};let extra=json!({"valid_mask":mask,"input_active":mask!=0,"controls_age_ms":age(observed,now),"mode1_age_ms":age(number(&c["mode1_receipt_monotonic_ns"]),now),"joystick_age_ms":age(number(&c["joystick_receipt_monotonic_ns"]),now),"hand":h,"worker_state":worker,"session":self.selected["trial"],"packet_session":p["packet_session"],"sequence":p["sequence"],"sample_ns":p["sample_ns"],"tracking_epoch":sf("epoch"),"fresh":live,"age_ms":age(number(&p["sample_ns"]),now),"status_fresh":status_fresh,"status_age_ms":age(number(&status["observed_boot_ns"]),boot),"link_present":sf("link_present"),"tracking_enabled":sf("tracking_enabled"),"ctrl_state":sf("ctrl_state"),"head_power_state":sf("head_power"),"gzll_raw_state":sf("gzll_raw"),"transport_fresh":sf("transport_fresh"),"imu_fresh":sf("imu_fresh"),"clock_valid":clock_ok,"orientation_valid":valid,"position_tracking":valid,"optical_valid":valid&&flags&32!=0,"position":if valid{p["position"].clone()}else{Value::Null},"orientation":if valid{p["orientation"].clone()}else{Value::Null},"confidence":p["confidence"],"coordinate_profile":p["coordinate_profile"],"radio_fresh":connected&&fresh(number(&self.radio["completion_ns"]),now,STATUS_AGE),"radio_age_ms":age(number(&self.radio["completion_ns"]),now),"radio_spi_bytes":self.radio["spi_bytes"],"sdk_position":pose["position_sdk"],"sdk_orientation_wxyz":pose["quaternion_wxyz_sdk"],"sdk_confidence":pose["confidence"],"sdk_query_age_ms":age(number(&pose["query_boottime_ns"]),boot),"sdk_pose_accepted":pose["sdk_pose_accepted"]==true&&fresh(number(&pose["query_boottime_ns"]),boot,AGE)&&awake,"reason":if worker=="not_started"{"worker_not_started"}else if worker=="stopped"{"worker_stopped"}else if status_fresh&&status["ctrl_state"]==7{"sleep_cached_pose"}else if valid{"valid"}else{"awaiting_fresh_valid_pose"}});c.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());c}).collect::<Vec<_>>())
+ let sf=|key:&str|if status_fresh{status[key].clone()}else{Value::Null};let extra=json!({"valid_mask":mask,"input_active":mask!=0,"controls_age_ms":age(observed,now),"mode1_age_ms":age(number(&c["mode1_receipt_monotonic_ns"]),now),"joystick_age_ms":age(number(&c["joystick_receipt_monotonic_ns"]),now),"hand":h,"worker_state":worker,"session":self.selected["trial"],"packet_session":p["packet_session"],"sequence":p["sequence"],"sample_ns":p["sample_ns"],"tracking_epoch":sf("epoch"),"fresh":live,"age_ms":age(number(&p["sample_ns"]),now),"status_fresh":status_fresh,"status_age_ms":age(number(&status["observed_boot_ns"]),boot),"link_present":if status_fresh{sf("link_present")}else if live{json!(awake)}else{Value::Null},"tracking_enabled":if status_fresh{sf("tracking_enabled")}else if live{json!(awake)}else{Value::Null},"ctrl_state":sf("ctrl_state"),"head_power_state":sf("head_power"),"gzll_raw_state":sf("gzll_raw"),"transport_fresh":sf("transport_fresh"),"imu_fresh":sf("imu_fresh"),"clock_valid":clock_ok,"orientation_valid":valid,"position_tracking":valid,"optical_valid":valid&&flags&32!=0,"position":if valid{p["position"].clone()}else{Value::Null},"orientation":if valid{p["orientation"].clone()}else{Value::Null},"confidence":p["confidence"],"coordinate_profile":p["coordinate_profile"],"radio_fresh":connected&&fresh(number(&self.radio["completion_ns"]),now,STATUS_AGE),"radio_age_ms":age(number(&self.radio["completion_ns"]),now),"radio_spi_bytes":self.radio["spi_bytes"],"sdk_position":pose["position_sdk"],"sdk_orientation_wxyz":pose["quaternion_wxyz_sdk"],"sdk_confidence":pose["confidence"],"sdk_query_age_ms":age(number(&pose["query_boottime_ns"]),boot),"sdk_pose_accepted":pose["sdk_pose_accepted"]==true&&fresh(number(&pose["query_boottime_ns"]),boot,AGE)&&awake,"reason":if worker=="not_started"{"worker_not_started"}else if worker=="stopped"{"worker_stopped"}else if status_fresh&&status["ctrl_state"]==7{"sleep_cached_pose"}else if valid{"valid"}else{"awaiting_fresh_valid_pose"}});c.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());c}).collect::<Vec<_>>())
     }
 }

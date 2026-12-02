@@ -4,24 +4,20 @@ import { mountReplay } from './replay.js';
 const $ = s => document.querySelector(s);
 const tokenInput = $('#token');
 const root = $('#panel');
-const SESSION_TOKEN_KEY = 'lumen_workbench_token';
 
 let bearer = '';
-let activePanel = 'monitor';
+let activePanel = null;
 let revision = 0;
 let stopPanel = null;
-let watchTimer = null;
-let sidebarTimer = null;
 
 const PANEL_META = {
-  monitor: { title: '实时监控与画面预览', eyebrow: 'TELEMETRY · OPTICAL PREVIEW' },
-  settings: { title: '系统设置', eyebrow: 'AETHER · HARDWARE · PRIVACY' },
-  desktop: { title: '空间桌面', eyebrow: 'HYPERSPACE WM · CLIPBOARD' },
-  agent: { title: 'DSH 助手', eyebrow: 'CORTEX · A2XRUI CHOREOGRAPHY' },
-  session: { title: '会话与设备', eyebrow: 'SESSION MANAGER · SYNAPSE' },
-  files: { title: '媒体与日志', eyebrow: 'SANDBOXED TRANSFER' },
-  replay: { title: '遥控与回放', eyebrow: 'ISOLATED 800 HZ VIRTUAL HMD' },
-  terminal: { title: '开发者终端', eyebrow: 'OPT-IN AUTHENTICATED PTY' }
+  settings: { title: '系统设置' },
+  desktop: { title: '空间桌面' },
+  agent: { title: 'DSH 助手' },
+  session: { title: '会话与设备' },
+  files: { title: '媒体与日志' },
+  replay: { title: '遥控与回放' },
+  terminal: { title: '开发者终端' }
 };
 
 const AETHER_THEMES = {
@@ -132,7 +128,7 @@ function makeCard(parent, title, subtitle = null, rightNode = null) {
 }
 
 async function callApi(path, data, opts = {}) {
-  const headers = { Authorization: 'Bearer ' + bearer, ...(opts.headers || {}) };
+  const headers = { ...window.mixOperator.headers(), ...(opts.headers || {}) };
   let body = opts.body;
   if (body === undefined) {
     headers['Content-Type'] = 'application/json';
@@ -165,239 +161,6 @@ async function request(path, data = {}, opts = {}) {
 }
 
 /* ---------- 1. Monitor & Live Preview ---------- */
-function drawGpuChart(canvas, frames) {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = Math.max(canvas.clientWidth || 560, 260);
-  const h = Math.max(canvas.clientHeight || 150, 120);
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-  }
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-
-  const pad = { l: 42, r: 14, t: 14, b: 22 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-  const values = frames.map(f => Number(f.gpu_ms)).filter(Number.isFinite);
-  const maxVal = Math.max(16, ...values, 14.5);
-
-  const yOf = ms => pad.t + ph * (1 - Math.min(ms, maxVal) / maxVal);
-
-  // Budget guide lines (90 Hz = 11.11ms, 72 Hz = 13.89ms)
-  const guides = [
-    { ms: 13.89, label: '72Hz 13.9ms', color: 'rgba(245, 158, 11, 0.55)' },
-    { ms: 11.11, label: '90Hz 11.1ms', color: 'rgba(56, 189, 248, 0.45)' }
-  ];
-  ctx.font = '11px ui-monospace, monospace';
-  for (const g of guides) {
-    const y = yOf(g.ms);
-    ctx.save();
-    ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = g.color;
-    ctx.beginPath();
-    ctx.moveTo(pad.l, y);
-    ctx.lineTo(w - pad.r, y);
-    ctx.stroke();
-    ctx.restore();
-    ctx.fillStyle = g.color;
-    ctx.fillText(g.label, w - pad.r - 82, y - 4);
-  }
-
-  // Y-axis ticks
-  ctx.fillStyle = '#64748b';
-  for (const tick of [0, Math.round(maxVal / 2), Math.round(maxVal)]) {
-    const y = yOf(tick);
-    ctx.fillText(tick + 'ms', 4, y + 4);
-  }
-
-  if (values.length < 2) {
-    ctx.fillStyle = '#64748b';
-    ctx.fillText('等待连续 GPU 帧采样…', pad.l + 12, pad.t + ph / 2);
-    return;
-  }
-
-  const xOf = idx => pad.l + (pw * idx) / (values.length - 1);
-
-  // Area fill
-  const grad = ctx.createLinearGradient(0, pad.t, 0, pad.t + ph);
-  grad.addColorStop(0, 'rgba(56, 189, 248, 0.35)');
-  grad.addColorStop(1, 'rgba(56, 189, 248, 0.02)');
-  ctx.beginPath();
-  ctx.moveTo(xOf(0), pad.t + ph);
-  values.forEach((v, i) => ctx.lineTo(xOf(i), yOf(v)));
-  ctx.lineTo(xOf(values.length - 1), pad.t + ph);
-  ctx.closePath();
-  ctx.fillStyle = grad;
-  ctx.fill();
-
-  // Line stroke
-  ctx.beginPath();
-  values.forEach((v, i) => (i === 0 ? ctx.moveTo(xOf(i), yOf(v)) : ctx.lineTo(xOf(i), yOf(v))));
-  ctx.strokeStyle = '#38bdf8';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-}
-
-function renderMonitor(dest) {
-  const wrap = el('div', null, { className: 'panel-grid' });
-  dest.append(wrap);
-
-  // KPI Row
-  const kpiRow = el('div', null, { className: 'grid-4' });
-  const makeKpi = (label, foot) => {
-    const tile = el('div', null, { className: 'kpi-tile' });
-    const val = el('div', '—', { className: 'kpi-value' });
-    const f = el('div', foot, { className: 'kpi-foot' });
-    tile.append(el('div', label, { className: 'kpi-label' }), val, f);
-    kpiRow.append(tile);
-    return { val, foot: f };
-  };
-  const kHz = makeKpi('实测完成刷新率', 'KMS 物理完成计数');
-  const kGpu = makeKpi('最新 GPU 耗时', 'Adreno 650 硬件时间戳');
-  const kP95 = makeKpi('近 60 帧 GPU P95', '目标 <= 13.89 ms @ 72Hz');
-  const kMode = makeKpi('固定注视点渲染', '等待合成器状态');
-  wrap.append(kpiRow);
-
-  // Frame-time chart card
-  const chartPill = el('span', '采样中', { className: 'pill pill-accent' });
-  const chartCard = makeCard(wrap, 'GPU 帧耗时实时波形（近 60 帧）', '虚线标示 72 Hz（13.89 ms）与 90 Hz（11.11 ms）单帧预算红线', chartPill);
-  const chartBox = el('div', null, { className: 'chart-box' });
-  const chartCanvas = el('canvas');
-  chartBox.append(chartCanvas);
-  chartCard.append(chartBox);
-
-  // On-demand Optical / Camera Preview
-  const sources = [
-    { id: 'display', label: '头显左眼画面' },
-    { id: '4', label: '彩色透视 · 左' },
-    { id: '5', label: '彩色透视 · 右' },
-    { id: '0', label: '跟踪相机 1' },
-    { id: '1', label: '跟踪相机 2' },
-    { id: '2', label: '跟踪相机 3' },
-    { id: '3', label: '跟踪相机 4' }
-  ];
-  let selectedSource = 'display';
-  let previewOn = false;
-  let closed = false;
-  let timer = null;
-  const abort = new AbortController();
-
-  const resBadge = el('span', '未拉流 · 0 GPU 开销', { className: 'pill' });
-  const previewCard = makeCard(wrap, '按需实时画面与相机预览', '未开启预览时后端保持零采样、零编码器休眠状态', resBadge);
-
-  const toolbar = el('div', null, { className: 'row-between' });
-  const tabBar = el('div', null, { className: 'source-tabs' });
-  const tabButtons = [];
-  for (const src of sources) {
-    const b = el('button', src.label, {
-      type: 'button',
-      className: 'source-tab' + (src.id === selectedSource ? ' active' : '')
-    });
-    b.onclick = () => {
-      selectedSource = src.id;
-      tabButtons.forEach(x => x.classList.toggle('active', x === b));
-    };
-    tabButtons.push(b);
-    tabBar.append(b);
-  }
-  const controls = el('div', null, { className: 'row' });
-  const toggleBtn = el('button', '开始实时预览', { type: 'button', className: 'btn btn-primary' });
-  const snapBtn = el('button', '保存当前帧 PNG', { type: 'button', className: 'btn btn-secondary', disabled: true });
-  controls.append(toggleBtn, snapBtn);
-  toolbar.append(tabBar, controls);
-  previewCard.append(toolbar);
-
-  const stage = el('div', null, { className: 'preview-stage' });
-  const placeholder = el('div', '选择画面来源后点击「开始实时预览」即可查看头显或相机画面。', { className: 'preview-placeholder' });
-  const previewCanvas = el('canvas', null, { hidden: true });
-  stage.append(placeholder, previewCanvas);
-  previewCard.append(stage);
-
-  toggleBtn.onclick = () => {
-    previewOn = !previewOn;
-    toggleBtn.textContent = previewOn ? '停止预览' : '开始实时预览';
-    toggleBtn.className = 'btn ' + (previewOn ? 'btn-danger' : 'btn-primary');
-    placeholder.hidden = previewOn;
-    previewCanvas.hidden = !previewOn;
-    if (!previewOn) {
-      resBadge.textContent = '未拉流 · 0 GPU 开销';
-      resBadge.className = 'pill';
-      snapBtn.disabled = true;
-    }
-  };
-
-  snapBtn.onclick = () => {
-    if (!previewCanvas.width) return;
-    previewCanvas.toBlob(blob => {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const link = el('a', null, {
-        href: url,
-        download: `lumen-${selectedSource}-${Date.now()}.png`
-      });
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }, 'image/png');
-  };
-
-  async function poll() {
-    try {
-      const m = await (await callApi('/api/monitor', { action: 'state' }, { signal: abort.signal })).json();
-      const frames = Array.isArray(m.frames) ? m.frames : [];
-      const gpus = frames.map(f => Number(f.gpu_ms)).filter(Number.isFinite);
-      const latestGpu = gpus.at(-1);
-      const sorted = gpus.slice().sort((a, b) => a - b);
-      const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] : null;
-
-      kHz.val.textContent = m.completed_hz == null ? '—' : m.completed_hz.toFixed(1) + ' Hz';
-      kGpu.val.textContent = latestGpu == null ? '—' : latestGpu.toFixed(2) + ' ms';
-      kP95.val.textContent = p95 == null ? '—' : p95.toFixed(2) + ' ms';
-      kMode.val.textContent = m.ffr == null ? '—' : m.ffr.enabled ? '已开启' : m.ffr.available ? '已关闭' : '硬件未提供';
-      kMode.foot.textContent = [m.mode, m.phase].filter(Boolean).join(' · ');
-      chartPill.textContent = frames.length ? `已采样 ${frames.length} 帧` : '等待新帧';
-      drawGpuChart(chartCanvas, frames);
-      updateSidebarTelemetry(m.completed_hz, latestGpu);
-
-      if (previewOn) {
-        const src = selectedSource;
-        const payload = src === 'display' ? { action: 'display' } : { action: 'camera', camera: Number(src) };
-        const frame = await (await callApi('/api/monitor', payload, { signal: abort.signal })).json();
-        if (previewOn && src === selectedSource && !closed && frame.rgb) {
-          const raw = atob(frame.rgb);
-          previewCanvas.width = frame.width;
-          previewCanvas.height = frame.height;
-          const ctx = previewCanvas.getContext('2d');
-          const img = ctx.createImageData(frame.width, frame.height);
-          for (let i = 0, j = 0; i < raw.length; i += 3, j += 4) {
-            img.data[j] = raw.charCodeAt(i);
-            img.data[j + 1] = raw.charCodeAt(i + 1);
-            img.data[j + 2] = raw.charCodeAt(i + 2);
-            img.data[j + 3] = 255;
-          }
-          ctx.putImageData(img, 0, 0);
-          resBadge.textContent = `实时流 · ${frame.width}×${frame.height}`;
-          resBadge.className = 'pill pill-ok';
-          snapBtn.disabled = false;
-        }
-      }
-      if (!closed) setNotice('');
-    } catch (err) {
-      if (!closed && err.name !== 'AbortError') setNotice(err);
-    }
-    if (!closed) timer = setTimeout(poll, 1000);
-  }
-
-  poll();
-  return () => {
-    closed = true;
-    clearTimeout(timer);
-    abort.abort();
-  };
-}
-
-/* ---------- 2. System Settings ---------- */
 async function renderSettings(dest) {
   const wrap = await request('/api/settings', { action: 'state' });
   const s = wrap.result || {};
@@ -405,6 +168,7 @@ async function renderSettings(dest) {
 
   const applySetting = async (action, value, feedback = '') => {
     await request('/api/settings', { action, value });
+    if (!dest.isConnected) return;
     await show('settings');
     if (feedback) setNotice(feedback, true);
   };
@@ -707,7 +471,9 @@ async function renderAgent(dest) {
   }
 
   const ctrl = new AbortController();
-  stopPanel = () => ctrl.abort();
+  let timer;
+  if (!dest.isConnected) return;
+  stopPanel = () => { ctrl.abort(); clearInterval(timer); };
 
   const sendPrompt = async () => {
     const promptText = input.value.trim();
@@ -810,14 +576,21 @@ async function renderAgent(dest) {
     busy = false;
   };
   await sample();
-  if (!ctrl.signal.aborted) watchTimer = setInterval(sample, 1000);
+  if (!ctrl.signal.aborted) timer = setInterval(sample, 1000);
 }
 
 /* ---------- 5. Session & Synapse ---------- */
+function ffrStatus(status) {
+  if (!status) return 'FFR · 等待 Direct 读数';
+  if (!status.available) return 'FFR · 硬件未提供';
+  return status.enabled ? 'FFR · 已启用' : 'FFR · 已停用';
+}
+
 async function renderSession(dest) {
-  const [s, syn] = await Promise.all([
+  const [s, syn, monitor] = await Promise.all([
     request('/api/session', { action: 'state' }),
-    request('/api/synapse', { op: 'status' })
+    request('/api/synapse', { op: 'status' }),
+    request('/api/monitor', { action: 'state' }).catch(error => ({ error: error.message }))
   ]);
 
   const grid = el('div', null, { className: 'panel-grid' });
@@ -877,7 +650,13 @@ async function renderSession(dest) {
         ? label + '指令已提交' : r.rms > 0 ? '麦克风电平 ' + (20 * Math.log10(r.rms)).toFixed(1) + ' dBFS' : '录到静音';
     }));
   }
-  tests.append(buttons, result);
+  const ffr = el('p', '', { ariaLive: 'polite' });
+  buttons.append(makeButton('读取 FFR', async () => {
+    const status = (await request('/api/monitor', { action: 'state' })).ffr;
+    ffr.textContent = ffrStatus(status);
+  }));
+  ffr.textContent = ffrStatus(monitor.ffr);
+  tests.append(buttons, result, ffr);
 
   // Synapse 5 Realms
   const realms = Array.isArray(syn.realms) ? syn.realms : [];
@@ -1050,63 +829,36 @@ function renderTerminal(dest) {
   card.append(authRow, screen, cmdRow);
 }
 
-/* ---------- Navigation & Session Lifecycle ---------- */
-function updateSidebarTelemetry(hz, gpuMs) {
-  const elNode = $('#sidebar-telemetry');
-  if (!elNode) return;
-  const parts = [];
-  if (hz != null) parts.push(hz.toFixed(1) + ' Hz');
-  if (gpuMs != null) parts.push('GPU ' + gpuMs.toFixed(2) + ' ms');
-  elNode.textContent = parts.length ? parts.join(' · ') : '会话在线 · 待机中';
-}
 
-function startSidebarHeartbeat() {
-  clearInterval(sidebarTimer);
-  const tick = async () => {
-    if (!bearer || activePanel === 'monitor') return;
-    try {
-      const m = await request('/api/monitor', { action: 'state' });
-      updateSidebarTelemetry(m.completed_hz, m.frames?.at(-1)?.gpu_ms ?? null);
-    } catch {}
-  };
-  tick();
-  sidebarTimer = setInterval(tick, 4000);
+function clearPanel() {
+  revision++;
+  stopPanel?.();
+  stopPanel = null;
+  root.replaceChildren();
+  setNotice('');
 }
 
 async function show(key) {
-  const gen = ++revision;
-  stopPanel?.();
-  stopPanel = null;
-  clearInterval(watchTimer);
+  clearPanel();
   activePanel = key;
-  root.replaceChildren();
-  setNotice('');
-
-  const meta = PANEL_META[key] || { title: key, eyebrow: 'OPENKYLIN XR' };
-  $('#heading').textContent = meta.title;
-  $('#panel-eyebrow').textContent = meta.eyebrow;
-  document.querySelectorAll('[data-panel]').forEach(btn => {
-    btn.setAttribute('aria-current', btn.dataset.panel === key ? 'page' : 'false');
-  });
-
+  $('#observations').hidden = key !== null;
+  $('#management').hidden = key === null;
+  $('#export').hidden = key !== null;
+  if (!key) return;
+  const gen = revision;
+  $('#management-heading').textContent = PANEL_META[key].title;
   const dest = el('div');
   root.append(dest);
   try {
-    if (key === 'monitor') {
-      stopPanel = renderMonitor(dest);
-    } else if (key === 'replay') {
+    const handlers = {
+      settings: renderSettings, desktop: renderDesktop, agent: renderAgent,
+      session: renderSession, files: renderFiles, terminal: renderTerminal
+    };
+    if (key === 'replay') {
       const cleanup = await mountReplay(dest, request);
       if (gen === revision) stopPanel = cleanup;
       else cleanup?.();
     } else {
-      const handlers = {
-        settings: renderSettings,
-        desktop: renderDesktop,
-        agent: renderAgent,
-        session: renderSession,
-        files: renderFiles,
-        terminal: renderTerminal
-      };
       await handlers[key](dest);
     }
   } catch (err) {
@@ -1114,56 +866,45 @@ async function show(key) {
   }
 }
 
-async function connectWithToken(candidateToken, saveToSession) {
-  bearer = candidateToken.trim();
+window.mixOperator = {
+  headers: () => bearer ? { Authorization: 'Bearer ' + bearer } : {},
+  stateProtocols: () => ['xr-state', 'operator.' + btoa(bearer).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')],
+  active: () => Boolean(bearer),
+  videoToken: () => bearer
+};
+$('#login').onsubmit = async event => {
+  event.preventDefault();
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  bearer = tokenInput.value.trim();
   try {
     const info = await request('/api/connect');
-    $('#login-error').textContent = '';
     tokenInput.value = '';
-    if (saveToSession) sessionStorage.setItem(SESSION_TOKEN_KEY, bearer);
-    else sessionStorage.removeItem(SESSION_TOKEN_KEY);
-
     $('#login-shell').hidden = true;
-    $('#login').hidden = true;
+    $('.rail').hidden = false;
+    $('.topbar').hidden = false;
     $('#workspace').hidden = false;
-    $('#connection').textContent = location.hostname + ' 已连接';
-    document.querySelector('[data-panel="terminal"]').hidden = !info.terminal_enabled;
-    startSidebarHeartbeat();
-    await show('monitor');
+    $('[data-view-target="terminal"]').hidden = !info.terminal_enabled;
+    window.dispatchEvent(new Event('mix-operator-ready'));
   } catch (err) {
     bearer = '';
-    sessionStorage.removeItem(SESSION_TOKEN_KEY);
     $('#login-error').textContent = err.message || '令牌校验失败';
+  } finally {
+    submit.disabled = false;
   }
-}
-
-$('#toggle-token').onclick = () => {
-  const showText = tokenInput.type === 'password';
-  tokenInput.type = showText ? 'text' : 'password';
-  $('#toggle-token').textContent = showText ? '隐藏' : '显示';
 };
 
-$('#login').onsubmit = async e => {
-  e.preventDefault();
-  await connectWithToken(tokenInput.value, $('#remember-session').checked);
-};
-
-document.querySelectorAll('[data-panel]').forEach(btn => {
-  btn.onclick = () => show(btn.dataset.panel);
+window.addEventListener('mix-view', event => {
+  if (bearer) void show(Object.hasOwn(PANEL_META, event.detail) ? event.detail : null);
 });
-
 $('#refresh').onclick = () => show(activePanel);
-
-$('#disconnect').onclick = () => {
-  bearer = '';
-  sessionStorage.removeItem(SESSION_TOKEN_KEY);
-  stopPanel?.();
-  clearInterval(watchTimer);
-  clearInterval(sidebarTimer);
-  location.reload();
-};
-
-const savedToken = sessionStorage.getItem(SESSION_TOKEN_KEY);
-if (savedToken && savedToken.length >= 32) {
-  connectWithToken(savedToken, true);
-}
+$('#disconnect').onclick = () => location.reload();
+window.addEventListener('pagehide', clearPanel);
+window.addEventListener('pageshow', event => {
+  if (event.persisted && activePanel) void show(activePanel);
+});
+document.addEventListener('visibilitychange', () => {
+  if (!activePanel) return;
+  if (document.hidden) clearPanel();
+  else void show(activePanel);
+});

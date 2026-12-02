@@ -1,12 +1,12 @@
 [Unit]
-Description=Lumen developer workbench
+Description=Lumen spatial debug console
 After=graphical-session-pre.target
 PartOf=xr-cognitive.target
 
 [Service]
 ConfigurationDirectory=xr-debug-console
 ConfigurationDirectoryMode=0700
-ExecStart=/usr/bin/xr-debug-server --workbench --listen 0.0.0.0 --port 8090 --token-file %E/xr-debug-console/operator.token
+ExecStart=/usr/bin/xr-debug-server --listen 0.0.0.0 --port 8090 --token-file %E/xr-debug-console/operator.token
 Slice=xr-cognitive.slice
 Environment=XR_SESSION_SOCKET=/run/xr-lumen/control.sock
 UMask=0077
@@ -15,7 +15,6 @@ PrivateDevices=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=-%t/xr-monitor/capture -/run/mix-camera-preview
 ReadWritePaths=%E/xr-debug-console -%h/Videos -%h/.local/state/xr/logs
 InaccessiblePaths=-/var/lib/xr/calibration -/var/lib/xr-device-io -/run/xr-device-io -/mnt/vendor/persist
 RestrictAddressFamilies=AF_UNIX AF_INET

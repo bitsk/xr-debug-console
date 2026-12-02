@@ -1,4 +1,5 @@
 const HEAD_WIRE_SIZE: usize = 240;
+const DEMAND_NS: u64 = 2_000_000_000;
 
 use super::{
     controllers::{self, Controllers},
@@ -26,6 +27,7 @@ pub struct Data {
     pub controllers: Controllers,
     pub system: Value,
     pub native: Value,
+    pub direct: Value,
 }
 pub struct Telemetry {
     pub data: Mutex<Data>,
@@ -35,14 +37,12 @@ pub struct Telemetry {
     pub live: bool,
     pub replay: Option<PathBuf>,
     pub session_file: PathBuf,
-    pub root: PathBuf,
 }
 impl Telemetry {
     pub fn new(
         live: bool,
         replay: Option<PathBuf>,
         session_file: PathBuf,
-        root: PathBuf,
     ) -> Arc<Self> {
         Arc::new(Self {
             hands:Mutex::new(super::hands::Hands::default()),
@@ -54,24 +54,23 @@ impl Telemetry {
                 controllers: Controllers::default(),
                 system: json!({"scope":if live{"headset"}else{"development-host"}}),
                 native: Value::Null,
+                direct: Value::Null,
             }),
             requested: AtomicU64::new(0),
             changed: Condvar::new(),
             live,
             replay,
             session_file,
-            root,
         })
     }
     pub fn demand_active(&self) -> bool {
-        fresh(self.requested.load(Ordering::Relaxed), now(), 10_000_000_000)
+        fresh(self.requested.load(Ordering::Relaxed), now(), DEMAND_NS)
     }
 
     pub fn wait_for_demand(&self) -> bool {
         let mut data = self.data.lock().unwrap();
         while !stopped() && !self.demand_active() {
-            // Shutdown is signalled independently of incoming HTTP requests.
-            data = self.changed.wait_timeout(data, std::time::Duration::from_secs(1)).unwrap().0;
+            data = self.changed.wait(data).unwrap();
         }
         !stopped()
     }
@@ -90,6 +89,7 @@ impl Telemetry {
         std::thread::spawn(move || {
             let mut load = Load::default();
             let mut last = 0;
+            let mut direct_sample = 0;
             while a.wait_for_demand() {
                 let n = now();
                 if a.live {
@@ -104,6 +104,11 @@ impl Telemetry {
                             d.controllers.connected && c.selected["cleanup_complete"] != true;
                     }
                     d.controllers = c;
+                }
+                if a.live && n.saturating_sub(direct_sample) >= 500_000_000 {
+                    let direct = crate::workbench::monitor::telemetry().unwrap_or(Value::Null);
+                    a.data.lock().unwrap().direct = direct;
+                    direct_sample = n;
                 }
                 if n - last >= 2_000_000_000 {
                     let system = load.system(a.live);
@@ -173,11 +178,7 @@ impl Telemetry {
                 continue;
             };
             let path = d["public_socket"].as_str().unwrap_or("");
-            if !path
-                .strip_prefix("/run/a081-qvr-pose-")
-                .and_then(|s| s.strip_suffix("/tracking.sock"))
-                .is_some_and(safe_id)
-            {
+            if !tracking_endpoint("head", path) {
                 pause(500);
                 continue;
             }
@@ -227,7 +228,7 @@ impl Telemetry {
                         }
                     }
                 }
-                stop_child(&mut child, true);
+                stop_child(&mut child);
             }
             self.update_head(
                 json!({"valid":false,"disconnected":true,"reasons":["source_disconnected"]}),
@@ -303,7 +304,7 @@ impl Telemetry {
                         state.controllers.packets[h] = v;
                     }
                 }
-                stop_child(&mut child, true);
+                stop_child(&mut child);
             }
             let mut d = self.data.lock().unwrap();
             d.controllers.connected = false;
@@ -316,7 +317,7 @@ impl Telemetry {
         let mut d = self.data.lock().unwrap();
         let stamp = now();
         let previous = self.requested.swap(stamp, Ordering::Relaxed);
-        if !fresh(previous, stamp, 10_000_000_000) {
+        if !fresh(previous, stamp, DEMAND_NS) {
             self.changed.notify_all();
             if self.live && self.replay.is_none()
                 && session(&self.session_file).is_some_and(|s| s["cleanup_complete"] != true && s["public_socket"].is_string())
@@ -365,7 +366,7 @@ impl Telemetry {
         } else {
             json!({"available":false,"reason":"no_fresh_openvr_sample"})
         };
-        json!({"mode":if self.replay.is_some(){"replay"}else if self.live{"live"}else{"offline"},"session":d.session,"head":head,"hand_tracking":self.hands.lock().unwrap().snapshot(self.live),"native_frames":native,"packet_hz":rate,"controllers":d.controllers.snapshot(),"system":d.system,"source":self.replay.as_deref().unwrap_or(&self.session_file),"read_only":true,"generated_monotonic_ns":n.to_string(),"backend":"rust"})
+        json!({"mode":if self.replay.is_some(){"replay"}else if self.live{"live"}else{"offline"},"session":d.session,"head":head,"hand_tracking":self.hands.lock().unwrap().snapshot(self.live),"native_frames":native,"direct":d.direct,"packet_hz":rate,"controllers":d.controllers.snapshot(),"system":d.system,"source":self.replay.as_deref().unwrap_or(&self.session_file),"read_only":true,"generated_monotonic_ns":n.to_string(),"backend":"rust"})
     }
 }
 pub fn decode_head(p: &[u8], t: u64) -> Option<Value> {
@@ -414,8 +415,8 @@ pub fn decode_head(p: &[u8], t: u64) -> Option<Value> {
     )
 }
 pub fn relay_reader(kind: &str, path: &str) -> io::Result<()> {
-    if unsafe { libc::geteuid() } != 1000 {
-        return Err(io::Error::other("observer_uid"));
+    if unsafe { libc::geteuid() } == 0 {
+        return Err(io::Error::other("tracking observer must run without privileges"));
     }
     let size = if kind == "head" {
         HEAD_WIRE_SIZE

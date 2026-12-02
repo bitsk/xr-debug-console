@@ -28,7 +28,6 @@ def check(exe):
                             "setpriv",
                             "--no-new-privs",
                             str(exe),
-                            "--workbench",
                             "--pty-worker",
                         ],
                         stdin=worker,

@@ -1,16 +1,15 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const fragment = new URLSearchParams(location.hash.slice(1));
 let state = null, received = 0, paused = true, lastImage = null;
 let previewTransport = 'webrtc', videoReady = false, videoToken = '';
 let history = [], lastSequence = null, previousSession = null, deliveryAgeBound = 0;
 let yaw = .65, pitch = .38, distance = 1.65, drag = null;
 const colors = ['#f27d88','#42dca8','#6cb6ff'];
-if(fragment.has('token')) historyReplace();
-function historyReplace() { window.history.replaceState(null,'',location.pathname); }
 const num = (x,d=2) => typeof x === 'number' && Number.isFinite(x) ? x.toFixed(d) : '—';
 const vec = (v,d=3) => Array.isArray(v) ? v.map(x=>num(x,d)).join('  ') : '—';
-function headers(){return {};}
+function headers(){return window.mixOperator?.headers() ?? {};}
+function observing(){return window.mixOperator?.active() && !$("observations").hidden;}
+function watchingMedia(){return observing() && ["all","visual"].includes(document.body.dataset.view) && !document.hidden;}
 
 function quatToEulerDeg(q) {
   if (!Array.isArray(q) || q.length < 4 || !q.every(Number.isFinite)) return null;
@@ -37,12 +36,12 @@ function updateVideoStandby() {
       ? '历史回放模式 · 实时 WebRTC 已禁用'
       : mode === 'offline'
       ? '离线验证模式 · 实时 WebRTC 未开启'
-      : '等待独立 8091 WebRTC 视频服务就绪';
+      : '正在载入 WebRTC 播放器';
     $('video-standby-desc').textContent = mode === 'replay'
-      ? '回放模式不连接实时 8091 视频流。若传入了 --image 历史截图，可切换至 JPEG 模式查看。'
+      ? '回放模式不连接实时视频流。若传入了 --image 历史截图，可切换至 JPEG 模式查看。'
       : mode === 'offline'
-      ? '当前以 --offline 运行，不探测设备或连接 8091 编码服务。可切换至 JPEG 维护回退检查界面。'
-      : '同源 /video/ 代理正在等待本机 8091 WebRTC 服务响应；您也可以切换至 JPEG 维护回退。';
+      ? '当前以 --offline 运行，不探测设备或打开编码器。可切换至 JPEG 维护回退检查界面。'
+      : '播放器载入后可开始观看，也可切换至 JPEG。';
   }
 }
 
@@ -50,11 +49,9 @@ function videoMessage(type, value={}) {
   $('video-frame').contentWindow?.postMessage({type, ...value}, location.origin);
 }
 function authenticateVideo() {
-  if(videoReady && state && !videoToken) {
-    // Public same-origin proxy supplies its private upstream credential.
-    // This marker only unlocks the embedded player's existing UI.
-    const marker = 'public-debug-console-same-origin-video';
-    videoMessage('mix-video-auth', {token: marker}); videoToken = marker;
+  if(videoReady && window.mixOperator?.active() && !videoToken) {
+    videoToken = window.mixOperator.videoToken();
+    videoMessage('mix-video-auth', {token: videoToken});
   }
 }
 $('video-frame').addEventListener('load', () => {
@@ -146,7 +143,7 @@ function renderControllers(s) {
     $(side+'-worker').textContent=worker;
     $(side+'-status').textContent=tracking.label;
     $(side+'-status').className='badge '+(valid?(tracking.kind==='predicted'?'predicted':'live'):'');
-    $(side+'-link').textContent=statusFresh?`${bool(c.link_present)} / ${bool(c.tracking_enabled)}`:'未知 / 未知';
+    $(side+'-link').textContent=(statusFresh||fresh)?`${bool(c.link_present)} / ${bool(c.tracking_enabled)}`:'未知 / 未知';
     $(side+'-state').textContent=`${statusFresh?(c.ctrl_state===5?'5 · 活跃':c.ctrl_state===7?'7 · 休眠':c.ctrl_state??'未知'):'未知'} / ${fresh&&c.clock_valid?'时钟有效':'时钟未确认'}`;
     $(side+'-power').textContent=statusFresh?`${c.head_power_state??'—'} / ${c.gzll_raw_state??'—'}`:'—';
     $(side+'-radio').textContent=live&&c.radio_fresh&&Number.isFinite(c.radio_age_ms)&&c.radio_age_ms+elapsed<1500?`${c.radio_spi_bytes??'—'} bytes · ${num(c.radio_age_ms+elapsed,0)} ms`:'未观测 / 已过期';
@@ -157,7 +154,7 @@ function renderControllers(s) {
     $(side+'-buttons').textContent=`${m&1?c.stock_buttons_raw:'—'} / ${m&2?c.stock_touch_raw:'—'}`;
     $(side+'-stick').textContent=m&16?vec(c.stock_joystick_raw,0):'—';
     $(side+'-fingers').textContent=`${m&4?c.stock_index_finger_raw:'—'} / ${m&8?c.stock_middle_finger_raw:'—'}`;
-    $(side+'-battery').textContent=controlsFresh&&c.battery_percent!=null?c.battery_percent+'%':'未提供';
+    $(side+'-battery').textContent=(statusFresh||controlsFresh)&&c.battery_percent!=null?c.battery_percent+'%':'未提供';
     $(side+'-reason').textContent=valid?`共同追踪空间 · ${c.optical_valid?'近期光学更新':'原厂预测姿态'}`:statusFresh&&c.ctrl_state===7?'休眠缓存不作为实时姿态':c.worker_state==='not_started'?'当前会话未启动手柄 SDK':c.worker_state==='stopped'?'会话已结束，输入与定位已释放':'等待当前会话的新鲜有效数据';
     $(side+'-sdk-raw').textContent=c.sdk_position?`原始 SDK XYZ: ${vec(c.sdk_position)}\nWXYZ: ${vec(c.sdk_orientation_wxyz)}\nconfidence: ${num(c.sdk_confidence,2)} · 记录时效 ${num(c.sdk_query_age_ms+elapsed,0)} ms`:'未提供';
     updateControllerVisuals(side,{...c,fresh:controlsFresh,valid_mask:m});
@@ -200,7 +197,7 @@ function render(s){
   $('mode').className='pill '+(replay?'replay':s.mode==='live'?'live':'');
   $('connection').textContent='调试服务已连接';
   if ($('ws-bound')) $('ws-bound').textContent = `WS ≤ ${num(deliveryAgeBound, 1)} ms`;
-  $('session').textContent=s.session|| (replay?'真实记录回放 · 不代表当前设备状态':'等待真实追踪会话');
+  $('session').textContent=(typeof s.session === 'string' ? s.session : s.session?.trial)|| (replay?'真实记录回放 · 不代表当前设备状态':'等待真实追踪会话');
   updateVideoStandby();
   poseBadges(poseView());
   $('position').textContent=vec(h.position);
@@ -227,7 +224,7 @@ function render(s){
   renderControllers(s);
   renderHands();
   updateSceneSamples(s);
-  if(previewTransport==='jpeg') {
+  if(previewTransport==='jpeg' && !previewStatus) {
     const pr=s.preview;
     $('preview-source').textContent=pr.source==='recorded-image'?'历史截图 · 非实时':pr.source==='live-kms'?'真实 KMS 扫描画面':'未接入画面源';
     $('preview-metrics').textContent=`${pr.width??'—'} × ${pr.height??'—'} · ${num(pr.actual_fps,1)} fps · JPEG / CPU`;
@@ -261,10 +258,10 @@ function closeTelemetry(label, retry=true){
 }
 function connectTelemetry(){
   clearTimeout(reconnectTimer);reconnectTimer=null;
-  if(stateSocket||!pageActive||document.hidden)return;
+  if(stateSocket||!pageActive||document.hidden||!observing())return;
   $('connection').textContent='正在连接调试服务';
   const url=new URL('/ws/state',location.href);url.protocol=location.protocol==='https:'?'wss:':'ws:';
-  const ws=new WebSocket(url);stateSocket=ws;ackSent=performance.now();nextStateSequence=1;
+  const ws=new WebSocket(url, window.mixOperator.stateProtocols());stateSocket=ws;ackSent=performance.now();nextStateSequence=1;
   ws.onopen=()=>{
     if(stateSocket!==ws)return;
     ackSent=performance.now();ws.send(JSON.stringify({ack:0}));
@@ -303,21 +300,34 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pagehide',()=>{pageActive=false;closeTelemetry('页面已暂停',false);});
 window.addEventListener('pageshow',()=>{pageActive=true;connectTelemetry();});
 
+let previewStatus = null;
+let lastPreviewStatus = 0;
 async function preview(){
-  if(previewTransport==='jpeg'&&!paused&&!document.hidden){try{
+  if(previewTransport==='jpeg'&&!paused&&watchingMedia()){try{
     const r=await api('/frame.jpg'),blob=await r.blob();
-    if(previewTransport==='jpeg'&&!paused) {
+    if(previewTransport==='jpeg'&&!paused&&watchingMedia()) {
       const url=URL.createObjectURL(blob),img=$('preview');
+      if (performance.now() - lastPreviewStatus >= 1000 && state?.mode === 'live') {
+        lastPreviewStatus = performance.now();
+        try {
+          const pr = await (await api('/api/preview')).json();
+          previewStatus = pr;
+          $('preview-source').textContent = '真实 KMS 扫描画面';
+          $('preview-metrics').textContent = `${pr.width??'—'} × ${pr.height??'—'} · ${num(pr.actual_fps,1)} fps · JPEG / CPU`;
+        } catch (error) {
+          $('preview-metrics').textContent = 'JPEG 状态不可用 · ' + error.message;
+        }
+      }
       try { await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;img.src=url;}); }
       catch(error) { URL.revokeObjectURL(url); throw error; }
       if(lastImage)URL.revokeObjectURL(lastImage);lastImage=url;
-      if(previewTransport==='jpeg'&&!paused) {
+      if(previewTransport==='jpeg'&&!paused&&watchingMedia()) {
         img.hidden=false;$('preview-empty').hidden=true;
         $('preview-message').textContent=state?.mode==='replay'?'历史截图；独立于姿态回放时间':'并发扫描读取，非原子截图';zoom();
       }
     }
   }catch(e){if(previewTransport==='jpeg'){$('preview').hidden=true;$('preview-empty').hidden=false;$('preview-message').textContent='画面不可用 · '+e.message;}}}
-  setTimeout(preview,1000/(state?.preview.profile.fps||5));
+  setTimeout(preview,1000/(previewStatus?.profile.fps||5));
 }
 
 function setTransportMode(mode) {
@@ -346,7 +356,7 @@ $('pause').onclick=()=>{if(previewTransport!=='jpeg')return;paused=!paused;$('pa
 $('apply').onclick=async()=>{
   if(previewTransport!=='jpeg')return;
   $('apply').disabled=true;
-  try{await api('/api/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({width:+$('width').value,fps:+$('fps').value,quality:+$('quality-select').value})});$('preview-message').textContent='已更新采集设置';}
+  try{previewStatus=await api('/api/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({width:+$('width').value,fps:+$('fps').value,quality:+$('quality-select').value})}).then(r=>r.json());$('preview-message').textContent='已更新采集设置';}
   catch(e){$('preview-message').textContent='设置未应用 · '+e.message;}finally{$('apply').disabled=false;}
 };
 function zoom(){const img=$('preview'),z=$('zoom').value;img.style.maxWidth=z==='fit'?'100%':'none';img.style.width=z==='fit'?'100%':img.naturalWidth*Number(z)+'px';img.style.height=z==='fit'?'100%':'auto';}
@@ -633,4 +643,21 @@ function draw(){
 }
 function drawChart(){mixDashboard.draw();}
 
-connectTelemetry();preview();draw();
+function stopMedia() {
+  if (!paused) $('pause').click();
+  videoMessage('mix-video-stop');
+  window.dispatchEvent(new Event('mix-media-stop'));
+}
+window.addEventListener('mix-operator-ready', () => {
+  authenticateVideo();
+  connectTelemetry();
+});
+window.addEventListener('mix-view', event => {
+  if (!['all','visual'].includes(event.detail)) stopMedia();
+  if (['all','visual','spatial','timing','hardware'].includes(event.detail)) queueMicrotask(connectTelemetry);
+  else closeTelemetry('观测已暂停', false);
+});
+window.addEventListener('mix-video-off', stopMedia);
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopMedia(); });
+window.addEventListener('pagehide', stopMedia);
+preview();draw();

@@ -39,7 +39,7 @@ def inside(executable):
             "XR_CONSOLE_TOKEN": operator,
         }
         server = subprocess.Popen(
-            [executable, "--workbench", "--port", "0", "--enable-terminal"],
+            [executable, "--port", "0", "--enable-terminal"],
             env=env,
             pass_fds=(fd,),
             stderr=subprocess.PIPE,
@@ -96,7 +96,6 @@ def inside(executable):
                             "setpriv",
                             "--no-new-privs",
                             executable,
-                            "--workbench",
                             "--pty-worker",
                         ],
                         stdin=peer,

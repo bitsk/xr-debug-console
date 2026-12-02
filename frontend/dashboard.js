@@ -10,8 +10,8 @@ window.mixDashboard = (() => {
   let sharedHoverRatio = null;
 
   const specs = [
-    ['native-frame-rates','pose',['nativeScan','nativeFrames','appFrames'],['显示扫描','SteamVR 原生','应用提交'],'fps'],
-    ['compositor-timing','pose',['compGpu','compCpu','presentCall','waitPresent'],['合成 GPU','合成 CPU','Present 调用','等待 Present'],'ms'],
+    ['native-frame-rates','pose',['nativeScan','directFrames','nativeFrames','appFrames'],['显示扫描','Direct 完成','SteamVR 原生','应用提交'],'fps'],
+    ['compositor-timing','pose',['directGpu','compGpu','compCpu','presentCall','waitPresent'],['Direct GPU 完成','SteamVR 合成 GPU','合成 CPU','Present 调用','等待 Present'],'ms'],
     ['gpu-load-history','pose',['gpuLoad','compositorLoad','captureLoad','cpuLoad','cpuPressure'],['GPU 总占时','SteamVR','采集','CPU','CPU 等待压力'],'%'],
     ['vpu-clocks','pose',['vpu0','vpu1'],['MVS0','MVS1 /2'],'MHz'],
     ['vpu-pressure','video',['vpu50','vpu95'],['编码 P50 / 帧预算','编码 P95 / 帧预算'],'%'],
@@ -91,17 +91,17 @@ window.mixDashboard = (() => {
       ageBar.style.background = valid ? 'var(--green)' : (totalAge !== null && totalAge < 150 ? 'var(--amber)' : 'var(--rose)');
     }
 
-    const temp=s.system?.temperatures||[],freq=s.system?.frequencies||[],load=s.system?.device_load||{},native=s.native_frames||{};
+    const temp=s.system?.temperatures||[],freq=s.system?.frequencies||[],load=s.system?.device_load||{},native=s.native_frames||{},direct=s.direct||{};
     $('native-scan').textContent=show(load.display?.scan_hz,1)+' Hz';
     $('native-mode').textContent='当前模式 '+show(load.display?.mode_hz,0)+' Hz';
-    $('native-fps').textContent=show(native.available?native.frame_index_fps:null,1)+' fps';
+    $('native-fps').textContent=show(direct.completed_hz ?? (native.available ? native.frame_index_fps : null),1)+' fps';
     $('gpu-load').textContent=show(load.gpu?.total_percent,1)+'%';
     if (s.system?.kernel && $('kernel-version')) {
       $('kernel-version').textContent = `${s.system.kernel} · 只读观察`;
     }
     const clock=n=>{const c=load.vpu?.clocks?.find(x=>x.name===n);return c?(c.enabled?c.rate_mhz:0):null;};
     const getFreq=n=>freq.find(x=>x.name===n)?.current_mhz??null;
-    const row = {t:now,nativeScan:load.display?.scan_hz,nativeFrames:native.available?native.frame_index_fps:null,appFrames:native.available?native.application_fps:null,
+    const row = {t:now,directFrames:direct.completed_hz,directGpu:direct.frames?.at(-1)?.gpu_ms,nativeScan:load.display?.scan_hz,nativeFrames:native.available?native.frame_index_fps:null,appFrames:native.available?native.application_fps:null,
       compGpu:native.available?native.compositor_gpu_ms:null,compCpu:native.available?native.compositor_cpu_ms:null,presentCall:native.available?native.present_call_ms:null,waitPresent:native.available?native.wait_present_ms:null,
       gpuLoad:load.gpu?.total_percent,compositorLoad:load.gpu?.compositor_percent,captureLoad:load.gpu?.capture_percent,cpuLoad:load.cpu_percent,cpuPressure:load.pressure?.cpu_some_avg10,vpu0:clock('video_cc_mvs0_clk'),vpu1:clock('video_cc_mvs1_div2_clk'),valid:valid||Boolean(h.recorded_valid),gx:valid?h.gyro?.[0]:null,gy:valid?h.gyro?.[1]:null,gz:valid?h.gyro?.[2]:null,
       ax:valid?h.accel?.[0]:null,ay:valid?h.accel?.[1]:null,az:valid?h.accel?.[2]:null,
@@ -321,9 +321,11 @@ window.mixDashboard = (() => {
     document.querySelectorAll('[data-view-target]').forEach(btn => {
       const active = btn.dataset.viewTarget === view;
       btn.classList.toggle('active', active);
+      btn.setAttribute('aria-current', active ? 'page' : 'false');
       if (btn.hasAttribute('aria-selected')) btn.setAttribute('aria-selected', String(active));
     });
     lastDraw = 0;
+    window.dispatchEvent(new CustomEvent('mix-view', {detail: view}));
   }
   document.querySelectorAll('[data-view-target]').forEach(btn => {
     btn.addEventListener('click', e => {
@@ -334,7 +336,7 @@ window.mixDashboard = (() => {
   });
   window.addEventListener('keydown', e => {
     if (e.target && ['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)) return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!window.mixOperator?.active() || e.metaKey || e.ctrlKey || e.altKey) return;
     const map = {'1':'all','2':'visual','3':'spatial','4':'timing','5':'hardware'};
     if (map[e.key]) switchView(map[e.key]);
   });

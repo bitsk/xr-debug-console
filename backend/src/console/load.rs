@@ -401,7 +401,7 @@ pub fn observer(t: Arc<Telemetry>) {
                     t.data.lock().unwrap().native = v;
                 }
             }
-            stop_child(&mut child, true);
+            stop_child(&mut child);
         }
         t.data.lock().unwrap().native = Value::Null;
     }

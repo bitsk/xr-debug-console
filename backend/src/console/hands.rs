@@ -132,7 +132,7 @@ pub fn observe(a: Arc<Telemetry>) {
                 h.error = "";
             }
         }
-        stop_child(&mut child, true);
+        stop_child(&mut child);
         let mut h = a.hands.lock().unwrap();
         h.connected = false;
         h.error = "disconnected";
