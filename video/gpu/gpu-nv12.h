@@ -15,6 +15,7 @@ struct gpu_context {
     VkCommandPool pool;
     VkCommandBuffer command;
     VkDescriptorSetLayout descriptors;
+    VkSampler sampler;
     VkDescriptorPool descriptor_pool;
     VkDescriptorSet descriptor_set;
     VkPipelineLayout layout;
@@ -46,6 +47,7 @@ static void gpu_finish(void) {
         if (gpu.pipeline) vkDestroyPipeline(gpu.device,gpu.pipeline,NULL);
         if (gpu.layout) vkDestroyPipelineLayout(gpu.device,gpu.layout,NULL);
         if (gpu.descriptor_pool) vkDestroyDescriptorPool(gpu.device,gpu.descriptor_pool,NULL);
+        if (gpu.sampler) vkDestroySampler(gpu.device,gpu.sampler,NULL);
         if (gpu.descriptors) vkDestroyDescriptorSetLayout(gpu.device,gpu.descriptors,NULL);
         if (gpu.pool) vkDestroyCommandPool(gpu.device,gpu.pool,NULL);
         if (gpu.output) vkDestroyBuffer(gpu.device,gpu.output,NULL);
@@ -97,7 +99,7 @@ static bool gpu_init(dev_t primary,size_t output_bytes) {
     close(render_fd);
     if (!render_valid) return false;
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName="MIX read-only NV12 compute",.apiVersion=VK_API_VERSION_1_1};
+        .pApplicationName="MIX read-only NV12 compute",.apiVersion=VK_API_VERSION_1_2};
     VkInstanceCreateInfo instance={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
     GPU_CHECK(vkCreateInstance(&instance,NULL,&gpu.instance));
     uint32_t count=16;VkPhysicalDevice devices[16];
@@ -109,7 +111,7 @@ static bool gpu_init(dev_t primary,size_t output_bytes) {
         vkGetPhysicalDeviceProperties2(devices[i],&props);
         if (drm.hasRender && drm.renderMajor==major(render_stat.st_rdev) &&
             drm.renderMinor==minor(render_stat.st_rdev) &&
-            props.properties.apiVersion>=VK_API_VERSION_1_1) {
+            props.properties.apiVersion>=VK_API_VERSION_1_2) {
             gpu.physical=devices[i];
             gpu.max_storage_range=props.properties.limits.maxStorageBufferRange;
             fprintf(stderr,"GPU device=%s render=%u:%u kms_primary=%u:%u\n",props.properties.deviceName,
@@ -119,17 +121,11 @@ static bool gpu_init(dev_t primary,size_t output_bytes) {
     }
     if (!gpu.physical) { fprintf(stderr,"No Vulkan physical device matches the validated MSM render node\n");goto failed; }
     const char *extensions[]={VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-        VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME};
+        VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
+        VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME};
     for (unsigned i=0;i<sizeof(extensions)/sizeof(extensions[0]);i++)
         if (!gpu_extension(gpu.physical,extensions[i])) { fprintf(stderr,"Missing %s\n",extensions[i]);goto failed; }
-    VkPhysicalDeviceExternalBufferInfo external={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
-        .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,.handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    VkExternalBufferProperties external_props={.sType=VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
-    vkGetPhysicalDeviceExternalBufferProperties(gpu.physical,&external,&external_props);
-    if (!(external_props.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ||
-        !(external_props.externalMemoryProperties.compatibleHandleTypes&VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) ||
-        output_bytes>gpu.max_storage_range)
-        goto failed;
+    if (output_bytes>gpu.max_storage_range) goto failed;
     uint32_t families=32;VkQueueFamilyProperties queue_properties[32];
     vkGetPhysicalDeviceQueueFamilyProperties(gpu.physical,&families,queue_properties);
     gpu.family=UINT32_MAX;
@@ -172,20 +168,29 @@ static bool gpu_init(dev_t primary,size_t output_bytes) {
             .memory=gpu.output_memory,.offset=0,.size=VK_WHOLE_SIZE};
         GPU_CHECK(vkFlushMappedMemoryRanges(gpu.device,1,&range));
     }
+    VkSamplerCreateInfo sampler={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter=VK_FILTER_NEAREST,.minFilter=VK_FILTER_NEAREST,
+        .mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        .addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    GPU_CHECK(vkCreateSampler(gpu.device,&sampler,NULL,&gpu.sampler));
     VkDescriptorSetLayoutBinding bindings[2]={
-        {.binding=0,.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.descriptorCount=1,.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT},
+        {.binding=0,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.descriptorCount=1,.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT},
         {.binding=1,.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.descriptorCount=1,.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT}};
     VkDescriptorSetLayoutCreateInfo layout={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .bindingCount=2,.pBindings=bindings};
     GPU_CHECK(vkCreateDescriptorSetLayout(gpu.device,&layout,NULL,&gpu.descriptors));
-    VkDescriptorPoolSize pool_size={.type=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.descriptorCount=2};
+    VkDescriptorPoolSize pool_sizes[2]={
+        {.type=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.descriptorCount=1},
+        {.type=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.descriptorCount=1}};
     VkDescriptorPoolCreateInfo pool={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets=1,.poolSizeCount=1,.pPoolSizes=&pool_size};
+        .maxSets=1,.poolSizeCount=2,.pPoolSizes=pool_sizes};
     GPU_CHECK(vkCreateDescriptorPool(gpu.device,&pool,NULL,&gpu.descriptor_pool));
     VkDescriptorSetAllocateInfo set={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool=gpu.descriptor_pool,.descriptorSetCount=1,.pSetLayouts=&gpu.descriptors};
     GPU_CHECK(vkAllocateDescriptorSets(gpu.device,&set,&gpu.descriptor_set));
-    VkPushConstantRange push={.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT,.offset=0,.size=36};
+    VkPushConstantRange push={.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT,.offset=0,.size=24};
     VkPipelineLayoutCreateInfo pipeline_layout={.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount=1,.pSetLayouts=&gpu.descriptors,.pushConstantRangeCount=1,.pPushConstantRanges=&push};
     GPU_CHECK(vkCreatePipelineLayout(gpu.device,&pipeline_layout,NULL,&gpu.layout));
@@ -221,14 +226,16 @@ failed:
     gpu_finish();return false;
 }
 
-static bool gpu_convert(int prime,dev_t primary,size_t dma_bytes,uint32_t pitch,uint32_t offset,
+static bool gpu_convert(int prime,dev_t primary,size_t dma_bytes,uint64_t modifier,uint32_t pitch,uint32_t offset,
                         uint32_t width,uint32_t height,bool stereo,bool rgb10,uint32_t eye,
                         unsigned char **nv12,struct gpu_times *times) {
     size_t output_bytes=gpu_output_size ? gpu_output_size : (size_t)width*height*3/2;
     if (width%4 || height%2 || pitch%4 || offset%4) return false;
     if (!gpu.ready && !gpu_init(primary,output_bytes)) return false;
-    if (gpu.primary!=primary || gpu.output_bytes!=output_bytes || dma_bytes>gpu.max_storage_range) return false;
-    VkBuffer input=VK_NULL_HANDLE;VkDeviceMemory memory=VK_NULL_HANDLE;
+    if (gpu.primary!=primary || gpu.output_bytes!=output_bytes) return false;
+    VkImage input=VK_NULL_HANDLE;
+    VkImageView view=VK_NULL_HANDLE;
+    VkDeviceMemory memory=VK_NULL_HANDLE;
     int imported=-1;bool submitted=false,success=false;
     uint64_t begin=ns();
     // Poll only published producer fences. Like the previous CPU capture this
@@ -236,42 +243,56 @@ static bool gpu_convert(int prime,dev_t primary,size_t dma_bytes,uint32_t pitch,
     struct pollfd poll_fd={.fd=prime,.events=POLLIN};
     int polled;do {polled=poll(&poll_fd,1,1000);} while(polled<0 && errno==EINTR && running);
     if (polled<=0 || !(poll_fd.revents&POLLIN)) goto failed;
-    VkExternalMemoryBufferCreateInfo external={.sType=VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-        .handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    VkBufferCreateInfo buffer={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.pNext=&external,
-        .size=dma_bytes,.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
-    GPU_CHECK(vkCreateBuffer(gpu.device,&buffer,NULL,&input));
-    VkMemoryRequirements requirements;vkGetBufferMemoryRequirements(gpu.device,input,&requirements);
+    const VkFormat format=rgb10 ? VK_FORMAT_A2R10G10B10_UNORM_PACK32 : VK_FORMAT_B8G8R8A8_UNORM;
+    const VkSubresourceLayout plane={.offset=offset,.rowPitch=pitch};
+    VkImageDrmFormatModifierExplicitCreateInfoEXT layout={
+        .sType=VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+        .drmFormatModifier=modifier,.drmFormatModifierPlaneCount=1,.pPlaneLayouts=&plane};
+    VkExternalMemoryImageCreateInfo external={.sType=VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+        .pNext=&layout,.handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+    VkImageCreateInfo image={.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,.pNext=&external,
+        .imageType=VK_IMAGE_TYPE_2D,.format=format,.extent={1920,3664,1},.mipLevels=1,.arrayLayers=1,
+        .samples=VK_SAMPLE_COUNT_1_BIT,.tiling=VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+        .usage=VK_IMAGE_USAGE_SAMPLED_BIT,.sharingMode=VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout=VK_IMAGE_LAYOUT_UNDEFINED};
+    GPU_CHECK(vkCreateImage(gpu.device,&image,NULL,&input));
+    VkMemoryRequirements requirements;vkGetImageMemoryRequirements(gpu.device,input,&requirements);
     if (requirements.size>dma_bytes) goto failed;
     VkMemoryFdPropertiesKHR properties={.sType=VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
     GPU_CHECK(gpu.memory_fd_properties(gpu.device,VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,prime,&properties));
     uint32_t type=gpu_memory_type(requirements.memoryTypeBits&properties.memoryTypeBits,0,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (type==UINT32_MAX) goto failed;
     imported=fcntl(prime,F_DUPFD_CLOEXEC,0);if(imported<0) goto failed;
-    VkMemoryDedicatedAllocateInfo dedicated={.sType=VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,.buffer=input};
+    VkMemoryDedicatedAllocateInfo dedicated={.sType=VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,.image=input};
     VkImportMemoryFdInfoKHR import={.sType=VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,.pNext=&dedicated,
         .handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,.fd=imported};
     VkMemoryAllocateInfo allocation={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.pNext=&import,
         .allocationSize=dma_bytes,.memoryTypeIndex=type};
     GPU_CHECK(vkAllocateMemory(gpu.device,&allocation,NULL,&memory));imported=-1;
-    GPU_CHECK(vkBindBufferMemory(gpu.device,input,memory,0));
-    VkDescriptorBufferInfo descriptors[2]={{.buffer=input,.range=dma_bytes},
-                                          {.buffer=gpu.output,.range=output_bytes}};
-    VkWriteDescriptorSet writes[2];memset(writes,0,sizeof(writes));
-    for (uint32_t i=0;i<2;i++) writes[i]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet=gpu.descriptor_set,.dstBinding=i,.descriptorCount=1,
-        .descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.pBufferInfo=&descriptors[i]};
+    GPU_CHECK(vkBindImageMemory(gpu.device,input,memory,0));
+    const VkImageSubresourceRange range={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+    VkImageViewCreateInfo view_info={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image=input,.viewType=VK_IMAGE_VIEW_TYPE_2D,.format=format,.subresourceRange=range};
+    GPU_CHECK(vkCreateImageView(gpu.device,&view_info,NULL,&view));
+    VkDescriptorImageInfo src={.sampler=gpu.sampler,.imageView=view,.imageLayout=VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorBufferInfo dst={.buffer=gpu.output,.range=output_bytes};
+    VkWriteDescriptorSet writes[2]={
+        {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=gpu.descriptor_set,.dstBinding=0,
+         .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&src},
+        {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=gpu.descriptor_set,.dstBinding=1,
+         .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.pBufferInfo=&dst}};
     vkUpdateDescriptorSets(gpu.device,2,writes,0,NULL);
     GPU_CHECK(vkResetCommandBuffer(gpu.command,0));
     VkCommandBufferBeginInfo command={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     GPU_CHECK(vkBeginCommandBuffer(gpu.command,&command));
-    VkBufferMemoryBarrier acquire={.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+    VkImageMemoryBarrier acquire={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask=0,.dstAccessMask=VK_ACCESS_SHADER_READ_BIT,
+        .oldLayout=VK_IMAGE_LAYOUT_GENERAL,.newLayout=VK_IMAGE_LAYOUT_GENERAL,
         .srcQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,.dstQueueFamilyIndex=gpu.family,
-        .buffer=input,.offset=0,.size=VK_WHOLE_SIZE};
+        .image=input,.subresourceRange=range};
     vkCmdPipelineBarrier(gpu.command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         0,0,NULL,1,&acquire,0,NULL);
+                         0,0,NULL,0,NULL,1,&acquire);
     if (gpu_export_output && gpu.output_released) {
         VkBufferMemoryBarrier output_acquire={.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
             .srcAccessMask=0,.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT,
@@ -280,21 +301,23 @@ static bool gpu_convert(int prime,dev_t primary,size_t dma_bytes,uint32_t pitch,
         vkCmdPipelineBarrier(gpu.command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0,0,NULL,1,&output_acquire,0,NULL);
     }
-    uint32_t params[]={width,height,pitch/4,offset/4,stereo,rgb10,eye,gpu_output_stride ? gpu_output_stride : width,gpu_uv_offset ? gpu_uv_offset : width*height};
+    uint32_t params[]={width,height,stereo,eye,gpu_output_stride ? gpu_output_stride : width,gpu_uv_offset ? gpu_uv_offset : width*height};
     vkCmdBindPipeline(gpu.command,VK_PIPELINE_BIND_POINT_COMPUTE,gpu.pipeline);
     vkCmdBindDescriptorSets(gpu.command,VK_PIPELINE_BIND_POINT_COMPUTE,gpu.layout,0,1,&gpu.descriptor_set,0,NULL);
     vkCmdPushConstants(gpu.command,gpu.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),params);
     // Match the shader's transposed invocation axes; each still owns 4x2 pixels.
     vkCmdDispatch(gpu.command,(height/2+15)/16,(width/4+7)/8,1);
-    VkBufferMemoryBarrier release[2]={
-        {.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,.srcAccessMask=VK_ACCESS_SHADER_READ_BIT,.dstAccessMask=0,
-         .srcQueueFamilyIndex=gpu.family,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
-         .buffer=input,.offset=0,.size=VK_WHOLE_SIZE},
-        {.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,.dstAccessMask=VK_ACCESS_HOST_READ_BIT,
-         .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
-         .buffer=gpu.output,.offset=0,.size=VK_WHOLE_SIZE}};
+    VkImageMemoryBarrier release=acquire;
+    release.srcAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    release.dstAccessMask=0;
+    release.srcQueueFamilyIndex=gpu.family;
+    release.dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT;
+    VkBufferMemoryBarrier host_read={.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,.dstAccessMask=VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+        .buffer=gpu.output,.offset=0,.size=VK_WHOLE_SIZE};
     vkCmdPipelineBarrier(gpu.command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
-                         0,0,NULL,2,release,0,NULL);
+                         0,0,NULL,1,&host_read,1,&release);
     if (gpu_export_output) {
         VkBufferMemoryBarrier output_release={.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
             .srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,.dstAccessMask=0,
@@ -321,7 +344,8 @@ static bool gpu_convert(int prime,dev_t primary,size_t dma_bytes,uint32_t pitch,
 failed:
     if (submitted) vkDeviceWaitIdle(gpu.device);
     if (imported>=0) close(imported);
-    if (input) vkDestroyBuffer(gpu.device,input,NULL);
+    if (view) vkDestroyImageView(gpu.device,view,NULL);
+    if (input) vkDestroyImage(gpu.device,input,NULL);
     if (memory) vkFreeMemory(gpu.device,memory,NULL);
     return success;
 }

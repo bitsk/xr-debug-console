@@ -103,8 +103,24 @@ pub fn tracking_endpoint(kind: &str, path: &str) -> bool {
         _ => false,
     }
 }
+pub fn runtime_owner() -> io::Result<u32> {
+    Ok(fs::symlink_metadata("/run")?.uid())
+}
+
 pub fn session(path: &Path) -> Option<Value> {
-    if !trusted(path, 0, false) {
+    let owner = runtime_owner().ok()?;
+    if owner != 0 {
+        // A user-manager mount sandbox may expose the host root as the
+        // overflow UID. The fixed producer directory is root-controlled.
+        let parent = path.parent()?;
+        let stat = fs::symlink_metadata(parent).ok()?;
+        if path != Path::new("/run/xr-lumen-tracking/session.json")
+            || !stat.is_dir() || stat.uid() != owner || stat.mode() & 0o022 != 0
+        {
+            return None;
+        }
+    }
+    if !trusted(path, owner, false) {
         return None;
     }
     let v = value(path);

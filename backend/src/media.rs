@@ -29,7 +29,6 @@ use std::{
 use util::*;
 use xr_debug_native::*;
 
-const JPEG_CAPTURE: &str = "/usr/lib/aarch64-linux-gnu/xr/debug/capture";
 const VIDEO_CAPTURE: &str = "/usr/lib/aarch64-linux-gnu/xr/debug/video/nv12-capture-gpu";
 const CAMERA_TAP: &str = "/run/xr-debug-media-registry/frames.sock";
 
@@ -249,7 +248,6 @@ fn run() -> io::Result<()> {
         libc::signal(libc::SIGINT, shutdown as *const () as usize);
     }
     let control = control::Control::new(true)?;
-    let jpeg = installed_capture(JPEG_CAPTURE)?;
     let capture = installed_capture(VIDEO_CAPTURE)?;
     let tap = CString::new(CAMERA_TAP)?;
     let camera = unsafe { mix_camera_create(tap.as_ptr(), true) };
@@ -258,7 +256,7 @@ fn run() -> io::Result<()> {
     }
     let media = Media {
         camera: camera as usize,
-        preview: preview::Preview::new(jpeg, control.clone()),
+        preview: preview::Preview::new(capture.clone(), control.clone()),
         screen: screen::Manager::new(control.clone(), capture),
         control,
         requests: AtomicUsize::new(0),

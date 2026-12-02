@@ -112,11 +112,16 @@ impl Preview {
                     &number(&profile["width"]).to_string(),
                     "--fps",
                     &number(&profile["fps"]).to_string(),
-                    "--quality",
+                    "--jpeg-quality",
                     &number(&profile["quality"]).to_string(),
                 ])
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null());
+                .stderr(Stdio::inherit());
+            cmd.env(
+                "VK_DRIVER_FILES",
+                "/usr/lib/aarch64-linux-gnu/xr-mesa/icd.d/freedreno_icd.aarch64.json",
+            )
+            .env("DISABLE_GAMESCOPE_WSI", "1");
             if let Ok(mut child) = cmd.spawn() {
                 let mut stdout = child.stdout.take().unwrap();
                 let mut pending = vec![];

@@ -174,11 +174,13 @@ impl Telemetry {
         while self.wait_for_demand() {
             let Some(d) = session(&self.session_file).filter(|d| d["cleanup_complete"] != true)
             else {
+                self.data.lock().unwrap().head = json!({"valid":false,"reasons":["session_metadata_unavailable"]});
                 pause(500);
                 continue;
             };
             let path = d["public_socket"].as_str().unwrap_or("");
             if !tracking_endpoint("head", path) {
+                self.data.lock().unwrap().head = json!({"valid":false,"reasons":["unexpected_head_endpoint"]});
                 pause(500);
                 continue;
             }
@@ -414,6 +416,10 @@ pub fn decode_head(p: &[u8], t: u64) -> Option<Value> {
         json!({"session":u64le(p,16).to_string(),"sequence":u64le(p,24),"sample_ns":sample,"send_ns":sent,"valid":reasons.is_empty(),"reasons":reasons,"quality":finite(quality),"tracking_state":state,"warning_flags":warning,"clock_bracket_us":bracket as f64/1000.0,"camera_age_ms":age(camera,gyro),"position":[finite(-f[11]),finite(f[10]),finite(f[12])],"orientation":[finite(-f[7]),finite(f[6]),finite(f[8]),finite(f[9])],"gyro":f[..3].iter().map(|x|finite(*x)).collect::<Vec<_>>(),"accel":f[3..6].iter().map(|x|finite(*x)).collect::<Vec<_>>(),"coordinate_profile":"android-portrait-v1","physical_accuracy_calibrated":false}),
     )
 }
+fn tracking_service_peer(pid: i32) -> bool {
+    pid > 0 && std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|group|
+        group.lines().any(|line| line == "0::/xr.slice/xr-realtime.slice/xr-lumen-tracking.service"))
+}
 pub fn relay_reader(kind: &str, path: &str) -> io::Result<()> {
     if unsafe { libc::geteuid() } == 0 {
         return Err(io::Error::other("tracking observer must run without privileges"));
@@ -425,6 +431,7 @@ pub fn relay_reader(kind: &str, path: &str) -> io::Result<()> {
     } else {
         return Err(io::Error::other("observer kind"));
     };
+    let owner = runtime_owner()?;
     unsafe {
         let fd = libc::socket(
             libc::AF_UNIX,
@@ -460,7 +467,8 @@ pub fn relay_reader(kind: &str, path: &str) -> io::Result<()> {
             &mut cred as *mut _ as _,
             &mut len,
         ) != 0
-            || cred.uid != 0
+            || cred.uid != owner
+            || (owner != 0 && !tracking_service_peer(cred.pid))
         {
             return Err(io::Error::other("relay owner"));
         }

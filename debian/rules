@@ -24,7 +24,7 @@ override_dh_auto_install:
 	install -D -m 644 systemd/xr-debug-operator.conf debian/tmp/usr/lib/sysusers.d/xr-debug-operator.conf
 	if [ "$(DEB_HOST_ARCH)" = arm64 ] && [ "$(XR_DEBUG_NATIVE)" = 1 ]; then python3 tools/prepare-gst-runtime.py --package "$(XR_GST_RUNTIME_DEB)" --output debian/gst-runtime; fi
 	if [ -f "$(XR_DEBUG_CARGO_TARGET_DIR)/$(RUST_TARGET)/release/xr-debug-server" ]; then install -D "$(XR_DEBUG_CARGO_TARGET_DIR)/$(RUST_TARGET)/release/xr-debug-server" debian/tmp/usr/bin/xr-debug-server; fi
-	if [ "$(DEB_HOST_ARCH)" = arm64 ] && [ "$(XR_DEBUG_NATIVE)" = 1 ]; then install -Dm755 "$(XR_DEBUG_CARGO_TARGET_DIR)/$(RUST_TARGET)/release/xr-debug-media" debian/tmp/usr/libexec/xr-debug-media; for unit in xr-debug-media.socket xr-debug-media.service; do install -Dm644 systemd/$$unit debian/tmp/usr/lib/systemd/system/$$unit; done; install -Dm644 systemd/debug-camera-tap.conf debian/tmp/usr/lib/systemd/system/xr-lumen-tracking.service.d/60-debug-camera-tap.conf; fi
+	if [ "$(DEB_HOST_ARCH)" = arm64 ] && [ "$(XR_DEBUG_NATIVE)" = 1 ]; then install -Dm755 "$(XR_DEBUG_CARGO_TARGET_DIR)/$(RUST_TARGET)/release/xr-debug-media" debian/tmp/usr/libexec/xr-debug-media; for unit in xr-debug-media.socket xr-debug-media.service; do install -Dm644 systemd/$$unit debian/tmp/usr/lib/systemd/system/$$unit; done; install -Dm644 systemd/debug-camera-tap.conf debian/tmp/usr/lib/systemd/system/xr-lumen-tracking.service.d/95-debug-camera-tap.conf; fi
 	if [ "$(DEB_HOST_ARCH)" = arm64 ] && [ "$(XR_DEBUG_NATIVE)" = 1 ]; then DESTDIR=$(CURDIR)/debian/native-stage cmake --install build/native; fi
 override_dh_auto_clean:
 	rm -rf target build debian/native-stage debian/gst-runtime

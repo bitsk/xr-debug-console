@@ -26,7 +26,7 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shader.h
   DEPENDS ${ROOT}/video/gpu/rgba-to-nv12.comp ${ROOT}/tools/embed-spirv.py)
 add_executable(nv12-capture-gpu ${ROOT}/video/gpu/nv12-capture-gpu.c ${CMAKE_CURRENT_BINARY_DIR}/shader.h)
 target_include_directories(nv12-capture-gpu PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(nv12-capture-gpu PRIVATE PkgConfig::DRM PkgConfig::VULKAN PkgConfig::GST)
+target_link_libraries(nv12-capture-gpu PRIVATE PkgConfig::DRM PkgConfig::VULKAN PkgConfig::GST ${YUV_LIBRARY} ${TURBOJPEG_LIBRARY})
 install(TARGETS nv12-capture nv12-capture-gpu RUNTIME DESTINATION ${PRIVATE}/video)
 
 add_executable(capture ${ROOT}/video/kms/capture.c)

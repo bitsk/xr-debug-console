@@ -21,6 +21,8 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 #include <drm_fourcc.h>
+#include <libyuv.h>
+#include <turbojpeg.h>
 
 
 static volatile sig_atomic_t running = 1;
@@ -82,7 +84,8 @@ static int frame(const char *card, struct capture *out) {
             if (end) *end=0;
             char expect[48]; snprintf(expect,sizeof(expect),"\tfb=%u\n",id);
             if (!strstr(block,expect)) continue;
-            if (strstr(block,"allocated by = vrcompositor\n")) out->mode="stereo";
+            if (strstr(block,"allocated by = xr-shell-direct\n") ||
+                strstr(block,"allocated by = vrcompositor\n")) out->mode="stereo";
             else if (strstr(block,"allocated by = kwin_wayland\n")) out->mode="desktop";
             else continue;
             fb=drmModeGetFB2(fd,id);
@@ -95,7 +98,7 @@ static int frame(const char *card, struct capture *out) {
     for (int i=0;i<4;i++) handles[i]=fb->handles[i];
     result=8;
     bool rgb10=fb->pixel_format==DRM_FORMAT_XRGB2101010 || fb->pixel_format==DRM_FORMAT_ARGB2101010;
-    if (fb->width!=1920 || fb->height!=3664 || fb->modifier!=DRM_FORMAT_MOD_LINEAR ||
+    if (fb->width!=1920 || fb->height!=3664 || (fb->modifier!=DRM_FORMAT_MOD_LINEAR && fb->modifier!=DRM_FORMAT_MOD_QCOM_COMPRESSED) ||
         (fb->pixel_format!=DRM_FORMAT_XRGB8888 && fb->pixel_format!=DRM_FORMAT_ARGB8888 && !rgb10) ||
         !fb->handles[0] || fb->handles[1] || fb->handles[2] || fb->handles[3] ||
         fb->pitches[0]<7680 || fb->pitches[0]>65536 || fb->offsets[0]>16777216) goto done;
@@ -113,7 +116,7 @@ static int frame(const char *card, struct capture *out) {
     const uint64_t acquired=ns();
     out->acquire_ns=acquired-began;
     result=14;
-    if (!gpu_convert(prime,st.st_rdev,(size_t)dma_bytes,fb->pitches[0],fb->offsets[0],
+    if (!gpu_convert(prime,st.st_rdev,(size_t)dma_bytes,fb->modifier,fb->pitches[0],fb->offsets[0],
                      out->width,out->height,!strcmp(out->mode,"stereo"),rgb10,out->eye,
                      &out->nv12,&out->gpu_times)) goto done;
     uint64_t end_vblank_ns;
@@ -133,7 +136,7 @@ done:
 #include "native-encoder.h"
 
 int main(int argc,char **argv) {
-    const char *card="/dev/dri/card1";int width=1280,fps=60; unsigned eye=0; const char *codec=NULL; int bitrate=8000000, limit=0;
+    const char *card="/dev/dri/card1";int width=1280,fps=60; unsigned eye=0; const char *codec=NULL; int bitrate=8000000, limit=0, jpeg_quality=0;
     for (int i=1;i<argc;i+=2) {
         if (i+1>=argc) return 2;
         if (!strcmp(argv[i],"--card")) card=argv[i+1];
@@ -141,6 +144,7 @@ int main(int argc,char **argv) {
         else if (!strcmp(argv[i],"--fps")) fps=number(argv[i+1],1,90);
         else if (!strcmp(argv[i],"--codec")) codec=argv[i+1];
         else if (!strcmp(argv[i],"--bitrate")) bitrate=number(argv[i+1],1000000,100000000);
+        else if (!strcmp(argv[i],"--jpeg-quality")) jpeg_quality=number(argv[i+1],40,90);
         else if (!strcmp(argv[i],"--frames")) limit=number(argv[i+1],1,10000);
         else if (!strcmp(argv[i],"--keyframe-stdin")) {
             if (strcmp(argv[i+1],"1")) return 2;
@@ -162,9 +166,19 @@ int main(int argc,char **argv) {
     struct capture c={.width=(unsigned)width,.height=(((uint64_t)width*1920+source_width-1)/source_width+1)&~1U,.eye=eye};
     size_t bytes=(size_t)c.width*c.height*3/2;
     if (codec && strcmp(codec,"h264") && strcmp(codec,"h265")) return 2;
-    if (bitrate<0 || limit<0) return 2;
+    if (bitrate<0 || limit<0 || jpeg_quality<0 || (codec && jpeg_quality)) return 2;
     if (codec && !native_init(codec,c.width,c.height,fps,bitrate)) {native_finish();return 5;}
-    unsigned char *previous=codec ? NULL : malloc(bytes); if (!codec && !previous) return 4;
+    unsigned char *previous=(codec || jpeg_quality) ? NULL : malloc(bytes);
+    if (!codec && !jpeg_quality && !previous) return 4;
+    tjhandle jpeg=jpeg_quality ? tjInitCompress() : NULL;
+    unsigned char *rgb=jpeg_quality ? malloc((size_t)c.width*c.height*3) : NULL;
+    unsigned char *jpeg_bytes=NULL;
+    unsigned long jpeg_size=0;
+    if (jpeg_quality && (!jpeg || !rgb)) {
+        if (jpeg) tjDestroy(jpeg);
+        free(rgb);
+        return 4;
+    }
     int previous_slot=-1;
 
     bool have_previous=false;
@@ -184,7 +198,16 @@ int main(int argc,char **argv) {
         ++attempts;
         uint64_t captured=ns();
         if (result && !codec) printf("{\"state\":\"waiting\",\"reason\":\"capture_unavailable\",\"capture_error\":%d,\"length\":0}\n",result);
-        else if (!result) {
+        else if (!result && jpeg) {
+            const unsigned rows=c.width*c.height;
+            if (NV12ToRAW(c.nv12,c.width,c.nv12+rows,c.width,rgb,c.width*3,c.width,c.height) ||
+                tjCompress2(jpeg,rgb,c.width,0,c.height,TJPF_RGB,&jpeg_bytes,&jpeg_size,
+                            TJSAMP_420,jpeg_quality,TJFLAG_FASTDCT)) break;
+            printf("{\"state\":\"live\",\"mode\":\"%s\",\"captured_ns\":%"PRIu64",\"width\":%u,\"height\":%u,\"length\":%lu}\n",
+                   c.mode,captured,c.width,c.height,jpeg_size);
+            if (fwrite(jpeg_bytes,1,jpeg_size,stdout)!=jpeg_size) break;
+            if (limit && ++delivered>=(uint64_t)limit) break;
+        } else if (!result) {
             bool duplicate=have_previous && memcmp(previous,c.nv12,codec ? gpu.output_bytes : bytes)==0;
             bool new_sequence=c.sequence_valid && (!have_previous || c.crtc!=last_crtc || c.sequence>last_sequence);
             // Native video needs a continuous timeline even when the desktop is
@@ -217,6 +240,9 @@ int main(int argc,char **argv) {
         } else if (!result) ++missed_deadlines;
     }
     bool failed=codec && (!native_ok() || !enc.encoded);
+    if (jpeg_bytes) tjFree(jpeg_bytes);
+    if (jpeg) tjDestroy(jpeg);
+    free(rgb);
     if (codec) native_finish(); else free(previous);
     for (unsigned i=0;i<4;i++) {gpu_current=&gpu_slots[i];gpu_finish();}
     return failed ? 6 : 0;

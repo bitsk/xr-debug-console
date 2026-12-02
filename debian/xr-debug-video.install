@@ -2,5 +2,5 @@ debian/native-stage/usr/lib/*/xr/debug/video/* usr/lib/aarch64-linux-gnu/xr/debu
 usr/libexec/xr-debug-media
 usr/lib/systemd/system/xr-debug-media.service
 usr/lib/systemd/system/xr-debug-media.socket
-usr/lib/systemd/system/xr-lumen-tracking.service.d/60-debug-camera-tap.conf
+usr/lib/systemd/system/xr-lumen-tracking.service.d/95-debug-camera-tap.conf
 debian/native-stage/usr/lib/*/xr/debug/capture usr/lib/aarch64-linux-gnu/xr/debug/
