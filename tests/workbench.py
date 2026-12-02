@@ -88,6 +88,8 @@ def exercise(binaries, broker):
             finally:
                 client.close()
 
+        assert api("device", {"action": "microphone"}, "")[0] == 401
+        assert api("device", {"action": "haptic", "hand": "unknown"})[0] == 409
         assert api("connect", {}, "")[0] == 401
         assert api("connect", {}, origin="https://untrusted.invalid")[0] == 403
         assert api("connect", {})[1]["terminal_enabled"] is False

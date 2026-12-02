@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod control;
 mod credential;
+mod device;
 mod monitor;
 mod dsh;
 mod files;
@@ -132,6 +133,7 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
         "/api/connect" => {
             Ok(json!({"service":"xr-debug-server","terminal_enabled":server.terminal.enabled()}))
         }
+        "/api/device" => device::handle(&body),
         "/api/monitor" => monitor::read(&body),
         "/api/settings" => control::settings(&body),
         "/api/desktop" => control::desktop(&body),

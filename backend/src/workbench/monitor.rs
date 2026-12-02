@@ -25,7 +25,13 @@ fn telemetry() -> io::Result<Value> {
     f.take(end - start).read_to_end(&mut buf)?;
     let text = String::from_utf8_lossy(&buf);
     let mut frames = Vec::new();
+    let mut ffr = Value::Null;
     for line in text.lines().filter(|s| s.starts_with("DIRECT_ATW ")) {
+        if let (Some(available), Some(enabled)) =
+            (metric(line, "ffr_available="), metric(line, "ffr_enabled="))
+        {
+            ffr = json!({"available": available == 1, "enabled": enabled == 1});
+        }
         if metric(line, "gpu_valid=") != Some(1) {
             continue;
         }
@@ -53,6 +59,7 @@ fn telemetry() -> io::Result<Value> {
         let now = ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
         if now.saturating_sub(*stamp) > 1_000_000_000 {
             frames.clear();
+            ffr = Value::Null;
         }
     }
     let recent = &frames[frames.len().saturating_sub(60)..];
@@ -61,7 +68,7 @@ fn telemetry() -> io::Result<Value> {
         .zip(recent.last())
         .and_then(|(a, b)| (b.1 > a.1).then(|| (b.0 - a.0) as f64 * 1e9 / (b.1 - a.1) as f64));
     Ok(
-        json!({"mode":status["mode"], "phase":status["event"], "completed_hz":hz, "frames":recent.iter().map(|&(id,t,gpu)|json!({"frame":id,"completed_ns":t,"gpu_ms":gpu as f64/1e6})).collect::<Vec<_>>()}),
+        json!({"ffr":ffr, "mode":status["mode"], "phase":status["event"], "completed_hz":hz, "frames":recent.iter().map(|&(id,t,gpu)|json!({"frame":id,"completed_ns":t,"gpu_ms":gpu as f64/1e6})).collect::<Vec<_>>()}),
     )
 }
 

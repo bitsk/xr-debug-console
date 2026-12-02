@@ -257,7 +257,7 @@ function renderMonitor(dest) {
   const kHz = makeKpi('实测完成刷新率', 'KMS 物理完成计数');
   const kGpu = makeKpi('最新 GPU 耗时', 'Adreno 650 硬件时间戳');
   const kP95 = makeKpi('近 60 帧 GPU P95', '目标 <= 13.89 ms @ 72Hz');
-  const kMode = makeKpi('会话与阶段', '当前运行模式');
+  const kMode = makeKpi('固定注视点渲染', '等待合成器状态');
   wrap.append(kpiRow);
 
   // Frame-time chart card
@@ -354,8 +354,8 @@ function renderMonitor(dest) {
       kHz.val.textContent = m.completed_hz == null ? '—' : m.completed_hz.toFixed(1) + ' Hz';
       kGpu.val.textContent = latestGpu == null ? '—' : latestGpu.toFixed(2) + ' ms';
       kP95.val.textContent = p95 == null ? '—' : p95.toFixed(2) + ' ms';
-      kMode.val.textContent = m.mode || 'native';
-      kMode.foot.textContent = m.phase ? '阶段：' + m.phase : '原生 Vultra-Direct';
+      kMode.val.textContent = m.ffr == null ? '—' : m.ffr.enabled ? '已开启' : m.ffr.available ? '已关闭' : '硬件未提供';
+      kMode.foot.textContent = [m.mode, m.phase].filter(Boolean).join(' · ');
       chartPill.textContent = frames.length ? `已采样 ${frames.length} 帧` : '等待新帧';
       drawGpuChart(chartCanvas, frames);
       updateSidebarTelemetry(m.completed_hz, latestGpu);
@@ -777,11 +777,12 @@ async function renderAgent(dest) {
     kpiList.append(row);
     return val;
   };
+  const voice = makeStatRow('头显语音');
   const vCommits = makeStatRow('客户端 SHM 提交总数');
   const vDelta = makeStatRow('本秒重绘增量');
   const vTx = makeStatRow('场景原子事务数');
-  const widgetPre = el('pre', '当前无活跃 A2XRUI 空间微件', { className: 'code-block' });
-  statCard.append(kpiList, widgetPre);
+  const widgets = el('ul', null, { className: 'setting-list' });
+  statCard.append(kpiList, widgets);
 
   let prevCommits = null;
   let busy = false;
@@ -789,7 +790,11 @@ async function renderAgent(dest) {
     if (busy || ctrl.signal.aborted) return;
     busy = true;
     try {
-      const s = await request('/api/desktop', { action: 'state' }, { signal: ctrl.signal });
+      const [s, v] = await Promise.all([
+        request('/api/desktop', { action: 'state' }, { signal: ctrl.signal }),
+        request('/api/device', { action: 'voice' }, { signal: ctrl.signal }).catch(() => null)
+      ]);
+      voice.textContent = v == null ? '状态不可用' : v.listening ? '倾听中' : v.working ? '执行中' : v.asr_available ? '可按住说话' : '可使用文字或快捷指令';
       const cur = s.stats?.shm_commits;
       const delta = prevCommits == null || cur == null ? 0 : cur - prevCommits;
       vCommits.textContent = cur == null ? '—' : String(cur);
@@ -797,9 +802,9 @@ async function renderAgent(dest) {
       vTx.textContent = String(s.stats?.scene_transactions ?? '—');
       zeroBadge.textContent = delta === 0 ? '零重绘正常' : `+${delta} 次提交`;
       zeroBadge.className = 'pill ' + (delta === 0 ? 'pill-ok' : 'pill-warn');
-      widgetPre.textContent = s.widget_outline?.length
-        ? JSON.stringify(s.widget_outline, null, 2)
-        : '当前无活跃 A2XRUI 空间微件';
+      const outlines = s.widget_outline || [];
+      widgets.replaceChildren(...outlines.map(w => el('li', [w.container, ...(w.widgets || [])].join(' · '))));
+      if (!outlines.length) widgets.append(el('li', '当前无活跃空间微件'));
       prevCommits = cur;
     } catch {}
     busy = false;
@@ -847,12 +852,32 @@ async function renderSession(dest) {
     sesCard.append(modeRow);
   }
 
-  const rawDetails = el('details', null, { className: 'raw-details' });
-  rawDetails.append(
-    el('summary', '展开完整会话与 cgroup 切片 JSON 状态'),
-    el('pre', JSON.stringify(s, null, 2), { className: 'code-block' })
-  );
-  sesCard.append(rawDetails);
+  for (const name of ['xr-realtime.slice', 'xr-cognitive.slice']) {
+    const row = el('div', null, { className: 'setting-item' });
+    const slice = s[name];
+    row.append(el('span', name), el('span', slice?.present ? formatBytes(slice.memory_bytes) : '未驻留'));
+    sesCard.append(row);
+  }
+  for (const unit of s.services || []) {
+    const row = el('div', null, { className: 'row-between' });
+    row.append(el('span', unit.Id), el('span', unit.SubState || unit.ActiveState, { className: 'pill' }));
+    sesCard.append(row);
+  }
+
+  const tests = makeCard(grid, '音频与手柄自检', '麦克风采样半秒，仅显示电平');
+  const buttons = el('div', null, { className: 'chip-bar' });
+  const result = el('p', '', { ariaLive: 'polite' });
+  for (const [label, action, hand] of [
+    ['播放提示音', 'speaker'], ['测麦克风电平', 'microphone'],
+    ['左手微震', 'haptic', 'left'], ['右手微震', 'haptic', 'right']
+  ]) {
+    buttons.append(makeButton(label, async () => {
+      const r = await request('/api/device', { action, hand });
+      result.textContent = action === 'speaker' ? '提示音已播放' : action === 'haptic'
+        ? label + '指令已提交' : r.rms > 0 ? '麦克风电平 ' + (20 * Math.log10(r.rms)).toFixed(1) + ' dBFS' : '录到静音';
+    }));
+  }
+  tests.append(buttons, result);
 
   // Synapse 5 Realms
   const realms = Array.isArray(syn.realms) ? syn.realms : [];
