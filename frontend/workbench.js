@@ -1,275 +1,730 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { mountReplay } from './replay.js';
+
 const $ = s => document.querySelector(s);
-const token = $('#token'),
-  root = $('#panel');
-let bearer = '',
-  panel = 'settings',
-  revision = 0,
-  stopPanel,
-  watch;
-const names = {
-  settings: '系统设置',
-  desktop: '空间桌面',
-  agent: 'DSH 助手',
-  session: '会话与设备',
-  files: '媒体与日志',
-  replay: '遥控与回放',
-  monitor: '实时监控与画面预览',
-  terminal: '开发者终端'
+const tokenInput = $('#token');
+const root = $('#panel');
+const SESSION_TOKEN_KEY = 'lumen_workbench_token';
+
+let bearer = '';
+let activePanel = 'monitor';
+let revision = 0;
+let stopPanel = null;
+let watchTimer = null;
+let sidebarTimer = null;
+
+const PANEL_META = {
+  monitor: { title: '实时监控与画面预览', eyebrow: 'TELEMETRY · OPTICAL PREVIEW' },
+  settings: { title: '系统设置', eyebrow: 'AETHER · HARDWARE · PRIVACY' },
+  desktop: { title: '空间桌面', eyebrow: 'HYPERSPACE WM · CLIPBOARD' },
+  agent: { title: 'DSH 助手', eyebrow: 'CORTEX · A2XRUI CHOREOGRAPHY' },
+  session: { title: '会话与设备', eyebrow: 'SESSION MANAGER · SYNAPSE' },
+  files: { title: '媒体与日志', eyebrow: 'SANDBOXED TRANSFER' },
+  replay: { title: '遥控与回放', eyebrow: 'ISOLATED 800 HZ VIRTUAL HMD' },
+  terminal: { title: '开发者终端', eyebrow: 'OPT-IN AUTHENTICATED PTY' }
 };
-const skins = {
-  optical_crystal_core: '澄光晶核',
-  origami_sky_bird: '折纸晶鸟',
-  porcelain_spirit: '瓷釉小宠',
-  light_only: '纯光影'
+
+const AETHER_THEMES = {
+  qingkong: { name: '晴空', desc: '澄亮蓝天 · 日间阅读', swatch: 'swatch-qingkong' },
+  liuxia: { name: '流霞', desc: '金橙晚霞 · 柔和云海', swatch: 'swatch-liuxia' },
+  xingye: { name: '星野', desc: '银河繁星 · 深色护眼', swatch: 'swatch-xingye' },
+  lingtou: { name: '灵透', desc: '实景透视 · 暗光自适应', swatch: 'swatch-lingtou' }
 };
-const titles = {
-  qingkong: '晴空',
-  liuxia: '流霞',
-  xingye: '星野',
-  lingtou: '灵透'
+
+const COMPANION_SKINS = [
+  { id: 'optical_crystal_core', name: '澄光晶核', icon: '◆' },
+  { id: 'origami_sky_bird', name: '折纸晶鸟', icon: '✦' },
+  { id: 'porcelain_spirit', name: '瓷釉小宠', icon: '◎' },
+  { id: 'light_only', name: '纯光影', icon: '○' }
+];
+
+const CONTROL_LABELS = {
+  wifi: 'Wi-Fi 无线网络',
+  bluetooth: '蓝牙连接',
+  mute: '扬声器静音',
+  power_saver: '低功耗节能模式',
+  passthrough: '实景透视（灵透）',
+  double_tap: '双敲头显切换透视',
+  convergence: '观影全屏自动收敛伴生体',
+  snapshot_access: '允许空间助手申请受保护窗口快照'
 };
-function el(tag, text, props = {}) {
+
+const AUDIT_OUTCOMES = {
+  approved: { text: '用户物理批准', tone: 'pill-ok' },
+  delivered: { text: '已交付只读快照', tone: 'pill-accent' },
+  requested: { text: '等待物理确认', tone: 'pill-warn' },
+  cancelled: { text: '已取消', tone: '' },
+  disconnected: { text: '请求端断开', tone: '' },
+  physical_controller_unavailable: { text: '无物理手柄拒绝', tone: 'pill-warn' },
+  rehearsal_selected: { text: '隔离演练（未授权）', tone: '' }
+};
+
+const REALM_NAMES = {
+  waydroid: '本地虚拟安卓（Waydroid）',
+  phone: '实体手机互联',
+  cloud_android: '云端虚拟安卓',
+  windows: '局域网 Windows 桌面',
+  macos: '局域网 macOS 桌面'
+};
+
+function el(tag, text = null, props = {}) {
   const node = document.createElement(tag);
   if (text != null) node.textContent = text;
   Object.assign(node, props);
   return node;
 }
-function notice(error) {
-  $('#notice').textContent = error?.message ?? String(error);
+
+function setNotice(msg, isOk = false) {
+  const box = $('#notice');
+  const text = msg == null ? '' : (msg.message ?? String(msg));
+  box.textContent = text;
+  box.classList.toggle('notice-ok', Boolean(text && isOk));
 }
-function action(text, fn) {
-  const b = el('button', text, {
-    type: 'button'
-  });
-  b.onclick = async () => {
-    b.disabled = true;
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes)) return '—';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KiB';
+  if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + ' MiB';
+  return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GiB';
+}
+
+function normalizePreset(value) {
+  return String(value ?? '').replace(/^aether\./, '');
+}
+
+function utf8ToBase64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function makeButton(label, onClick, variant = 'btn-secondary') {
+  const btn = el('button', label, { type: 'button', className: 'btn ' + variant });
+  btn.onclick = async () => {
+    btn.disabled = true;
     try {
-      $('#notice').textContent = '';
-      await fn();
-    } catch (e) {
-      notice(e);
+      setNotice('');
+      await onClick(btn);
+    } catch (err) {
+      setNotice(err);
     } finally {
-      b.disabled = false;
+      btn.disabled = false;
     }
   };
-  return b;
+  return btn;
 }
-function card(parent, title) {
-  const c = el('section', null, {
-    className: 'card'
-  });
-  c.append(el('h2', title));
-  parent.append(c);
-  return c;
+
+function makeCard(parent, title, subtitle = null, rightNode = null) {
+  const sec = el('section', null, { className: 'card' });
+  const head = el('div', null, { className: 'card-head' });
+  const left = el('div');
+  left.append(el('h2', title));
+  if (subtitle) left.append(el('p', subtitle, { className: 'card-sub' }));
+  head.append(left);
+  if (rightNode) head.append(rightNode);
+  sec.append(head);
+  parent.append(sec);
+  return sec;
 }
-function row(parent, ...items) {
-  const c = el('div', null, {
-    className: 'row'
-  });
-  c.append(...items);
-  parent.append(c);
-  return c;
-}
-function pre(parent, v) {
-  const p = el('pre', typeof v === 'string' ? v : JSON.stringify(v, null, 2));
-  parent.append(p);
-  return p;
-}
-async function call(path, data, opts = {}) {
+
+async function callApi(path, data, opts = {}) {
+  const headers = { Authorization: 'Bearer ' + bearer, ...(opts.headers || {}) };
+  let body = opts.body;
+  if (body === undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(data ?? {});
+  }
   const res = await fetch(path, {
     method: 'POST',
-    headers: {
-      Authorization: 'Bearer ' + bearer,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(data),
     cache: 'no-store',
-    ...opts
+    signal: opts.signal,
+    headers,
+    body
   });
   if (!res.ok) {
-    let e;
+    let message = 'HTTP ' + res.status;
     try {
-      e = (await res.json()).error;
+      const parsed = await res.json();
+      if (parsed?.error) message = parsed.error;
     } catch {}
-    throw new Error(e || 'HTTP ' + res.status);
+    throw new Error(message);
   }
   return res;
 }
-async function request(path, data = {}) {
-  const v = await (await call(path, data)).json();
-  if (v.ok === false) throw new Error(v.error || '操作被服务拒绝');
-  return v;
-}
-function pick(parent, values, chosen, change, display = {}) {
-  const s = el('select');
-  for (const v of values) {
-    const o = el('option', display[v] ?? titles[String(v).replace('aether.', '')] ?? v, {
-      value: v
-    });
-    s.append(o);
+
+async function request(path, data = {}, opts = {}) {
+  const parsed = await (await callApi(path, data, opts)).json();
+  if (parsed && parsed.ok === false) {
+    throw new Error(parsed.error || '操作被服务拒绝');
   }
-  s.value = chosen ?? '';
-  s.onchange = async () => {
-    s.disabled = true;
-    try {
-      await change(s.value);
-    } catch (e) {
-      s.value = chosen ?? '';
-      notice(e);
-    } finally {
-      s.disabled = false;
+  return parsed;
+}
+
+/* ---------- 1. Monitor & Live Preview ---------- */
+function drawGpuChart(canvas, frames) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(canvas.clientWidth || 560, 260);
+  const h = Math.max(canvas.clientHeight || 150, 120);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const pad = { l: 42, r: 14, t: 14, b: 22 };
+  const pw = w - pad.l - pad.r;
+  const ph = h - pad.t - pad.b;
+  const values = frames.map(f => Number(f.gpu_ms)).filter(Number.isFinite);
+  const maxVal = Math.max(16, ...values, 14.5);
+
+  const yOf = ms => pad.t + ph * (1 - Math.min(ms, maxVal) / maxVal);
+
+  // Budget guide lines (90 Hz = 11.11ms, 72 Hz = 13.89ms)
+  const guides = [
+    { ms: 13.89, label: '72Hz 13.9ms', color: 'rgba(245, 158, 11, 0.55)' },
+    { ms: 11.11, label: '90Hz 11.1ms', color: 'rgba(56, 189, 248, 0.45)' }
+  ];
+  ctx.font = '11px ui-monospace, monospace';
+  for (const g of guides) {
+    const y = yOf(g.ms);
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = g.color;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(w - pad.r, y);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = g.color;
+    ctx.fillText(g.label, w - pad.r - 82, y - 4);
+  }
+
+  // Y-axis ticks
+  ctx.fillStyle = '#64748b';
+  for (const tick of [0, Math.round(maxVal / 2), Math.round(maxVal)]) {
+    const y = yOf(tick);
+    ctx.fillText(tick + 'ms', 4, y + 4);
+  }
+
+  if (values.length < 2) {
+    ctx.fillStyle = '#64748b';
+    ctx.fillText('等待连续 GPU 帧采样…', pad.l + 12, pad.t + ph / 2);
+    return;
+  }
+
+  const xOf = idx => pad.l + (pw * idx) / (values.length - 1);
+
+  // Area fill
+  const grad = ctx.createLinearGradient(0, pad.t, 0, pad.t + ph);
+  grad.addColorStop(0, 'rgba(56, 189, 248, 0.35)');
+  grad.addColorStop(1, 'rgba(56, 189, 248, 0.02)');
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), pad.t + ph);
+  values.forEach((v, i) => ctx.lineTo(xOf(i), yOf(v)));
+  ctx.lineTo(xOf(values.length - 1), pad.t + ph);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Line stroke
+  ctx.beginPath();
+  values.forEach((v, i) => (i === 0 ? ctx.moveTo(xOf(i), yOf(v)) : ctx.lineTo(xOf(i), yOf(v))));
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function renderMonitor(dest) {
+  const wrap = el('div', null, { className: 'panel-grid' });
+  dest.append(wrap);
+
+  // KPI Row
+  const kpiRow = el('div', null, { className: 'grid-4' });
+  const makeKpi = (label, foot) => {
+    const tile = el('div', null, { className: 'kpi-tile' });
+    const val = el('div', '—', { className: 'kpi-value' });
+    const f = el('div', foot, { className: 'kpi-foot' });
+    tile.append(el('div', label, { className: 'kpi-label' }), val, f);
+    kpiRow.append(tile);
+    return { val, foot: f };
+  };
+  const kHz = makeKpi('实测完成刷新率', 'KMS 物理完成计数');
+  const kGpu = makeKpi('最新 GPU 耗时', 'Adreno 650 硬件时间戳');
+  const kP95 = makeKpi('近 60 帧 GPU P95', '目标 <= 13.89 ms @ 72Hz');
+  const kMode = makeKpi('会话与阶段', '当前运行模式');
+  wrap.append(kpiRow);
+
+  // Frame-time chart card
+  const chartPill = el('span', '采样中', { className: 'pill pill-accent' });
+  const chartCard = makeCard(wrap, 'GPU 帧耗时实时波形（近 60 帧）', '虚线标示 72 Hz（13.89 ms）与 90 Hz（11.11 ms）单帧预算红线', chartPill);
+  const chartBox = el('div', null, { className: 'chart-box' });
+  const chartCanvas = el('canvas');
+  chartBox.append(chartCanvas);
+  chartCard.append(chartBox);
+
+  // On-demand Optical / Camera Preview
+  const sources = [
+    { id: 'display', label: '头显左眼画面' },
+    { id: '4', label: '彩色透视 · 左' },
+    { id: '5', label: '彩色透视 · 右' },
+    { id: '0', label: '跟踪相机 1' },
+    { id: '1', label: '跟踪相机 2' },
+    { id: '2', label: '跟踪相机 3' },
+    { id: '3', label: '跟踪相机 4' }
+  ];
+  let selectedSource = 'display';
+  let previewOn = false;
+  let closed = false;
+  let timer = null;
+  const abort = new AbortController();
+
+  const resBadge = el('span', '未拉流 · 0 GPU 开销', { className: 'pill' });
+  const previewCard = makeCard(wrap, '按需实时画面与相机预览', '未开启预览时后端保持零采样、零编码器休眠状态', resBadge);
+
+  const toolbar = el('div', null, { className: 'row-between' });
+  const tabBar = el('div', null, { className: 'source-tabs' });
+  const tabButtons = [];
+  for (const src of sources) {
+    const b = el('button', src.label, {
+      type: 'button',
+      className: 'source-tab' + (src.id === selectedSource ? ' active' : '')
+    });
+    b.onclick = () => {
+      selectedSource = src.id;
+      tabButtons.forEach(x => x.classList.toggle('active', x === b));
+    };
+    tabButtons.push(b);
+    tabBar.append(b);
+  }
+  const controls = el('div', null, { className: 'row' });
+  const toggleBtn = el('button', '开始实时预览', { type: 'button', className: 'btn btn-primary' });
+  const snapBtn = el('button', '保存当前帧 PNG', { type: 'button', className: 'btn btn-secondary', disabled: true });
+  controls.append(toggleBtn, snapBtn);
+  toolbar.append(tabBar, controls);
+  previewCard.append(toolbar);
+
+  const stage = el('div', null, { className: 'preview-stage' });
+  const placeholder = el('div', '选择画面来源后点击「开始实时预览」即可查看头显或相机画面。', { className: 'preview-placeholder' });
+  const previewCanvas = el('canvas', null, { hidden: true });
+  stage.append(placeholder, previewCanvas);
+  previewCard.append(stage);
+
+  toggleBtn.onclick = () => {
+    previewOn = !previewOn;
+    toggleBtn.textContent = previewOn ? '停止预览' : '开始实时预览';
+    toggleBtn.className = 'btn ' + (previewOn ? 'btn-danger' : 'btn-primary');
+    placeholder.hidden = previewOn;
+    previewCanvas.hidden = !previewOn;
+    if (!previewOn) {
+      resBadge.textContent = '未拉流 · 0 GPU 开销';
+      resBadge.className = 'pill';
+      snapBtn.disabled = true;
     }
   };
-  parent.append(s);
-  return s;
-}
-async function settings(dest) {
-  const wrap = await request('/api/settings', {
-    action: 'state'
-  });
-  const s = wrap.result;
-  const update = async (action, value) => {
-    await request('/api/settings', {
-      action,
-      value
-    });
-    await show('settings');
+
+  snapBtn.onclick = () => {
+    if (!previewCanvas.width) return;
+    previewCanvas.toBlob(blob => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const link = el('a', null, {
+        href: url,
+        download: `lumen-${selectedSource}-${Date.now()}.png`
+      });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, 'image/png');
   };
-  const a = card(dest, '天象与伴生体');
-  row(a, el('label', '天象'));
-  pick(a, s.presets, s.active_theme, v => update('preset', v));
-  a.append(el('label', '皮肤'));
-  pick(a, Object.keys(skins), s.skin, v => update('skin', v), skins);
-  row(a, action('保存当前主题', () => update('save', null)));
-  if (s.saved?.length) {
-    a.append(el('label', '恢复已保存的主题'));
-    pick(a, s.saved, '', v => update('restore', v));
+
+  async function poll() {
+    try {
+      const m = await (await callApi('/api/monitor', { action: 'state' }, { signal: abort.signal })).json();
+      const frames = Array.isArray(m.frames) ? m.frames : [];
+      const gpus = frames.map(f => Number(f.gpu_ms)).filter(Number.isFinite);
+      const latestGpu = gpus.at(-1);
+      const sorted = gpus.slice().sort((a, b) => a - b);
+      const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] : null;
+
+      kHz.val.textContent = m.completed_hz == null ? '—' : m.completed_hz.toFixed(1) + ' Hz';
+      kGpu.val.textContent = latestGpu == null ? '—' : latestGpu.toFixed(2) + ' ms';
+      kP95.val.textContent = p95 == null ? '—' : p95.toFixed(2) + ' ms';
+      kMode.val.textContent = m.mode || 'native';
+      kMode.foot.textContent = m.phase ? '阶段：' + m.phase : '原生 Vultra-Direct';
+      chartPill.textContent = frames.length ? `已采样 ${frames.length} 帧` : '等待新帧';
+      drawGpuChart(chartCanvas, frames);
+      updateSidebarTelemetry(m.completed_hz, latestGpu);
+
+      if (previewOn) {
+        const src = selectedSource;
+        const payload = src === 'display' ? { action: 'display' } : { action: 'camera', camera: Number(src) };
+        const frame = await (await callApi('/api/monitor', payload, { signal: abort.signal })).json();
+        if (previewOn && src === selectedSource && !closed && frame.rgb) {
+          const raw = atob(frame.rgb);
+          previewCanvas.width = frame.width;
+          previewCanvas.height = frame.height;
+          const ctx = previewCanvas.getContext('2d');
+          const img = ctx.createImageData(frame.width, frame.height);
+          for (let i = 0, j = 0; i < raw.length; i += 3, j += 4) {
+            img.data[j] = raw.charCodeAt(i);
+            img.data[j + 1] = raw.charCodeAt(i + 1);
+            img.data[j + 2] = raw.charCodeAt(i + 2);
+            img.data[j + 3] = 255;
+          }
+          ctx.putImageData(img, 0, 0);
+          resBadge.textContent = `实时流 · ${frame.width}×${frame.height}`;
+          resBadge.className = 'pill pill-ok';
+          snapBtn.disabled = false;
+        }
+      }
+      if (!closed) setNotice('');
+    } catch (err) {
+      if (!closed && err.name !== 'AbortError') setNotice(err);
+    }
+    if (!closed) timer = setTimeout(poll, 1000);
   }
-  const c = card(dest, '设备与隐私');
-  const labels = {
-    wifi: 'Wi-Fi',
-    bluetooth: '蓝牙',
-    mute: '静音',
-    power_saver: '节能',
-    passthrough: '透视',
-    double_tap: '双敲透视',
-    convergence: '全屏收敛',
-    snapshot_access: '允许申请受保护快照'
+
+  poll();
+  return () => {
+    closed = true;
+    clearTimeout(timer);
+    abort.abort();
   };
-  for (const [k, v] of Object.entries({
-    ...s.controls,
+}
+
+/* ---------- 2. System Settings ---------- */
+async function renderSettings(dest) {
+  const wrap = await request('/api/settings', { action: 'state' });
+  const s = wrap.result || {};
+  const activeKey = normalizePreset(s.active_theme);
+
+  const applySetting = async (action, value, feedback = '') => {
+    await request('/api/settings', { action, value });
+    await show('settings');
+    if (feedback) setNotice(feedback, true);
+  };
+
+  const grid = el('div', null, { className: 'panel-grid' });
+  dest.append(grid);
+
+  // Card 1: Aether Themes & 3D Companion
+  const saveBtn = makeButton('保存当前天象方案', () => applySetting('save', null, '当前天象组合已保存'), 'btn-secondary btn-sm');
+  const visualCard = makeCard(grid, '天象主题与 3D 伴生体', '实时同步头显光学玻璃色调、GTK 深浅主题与空间伴生体形态', saveBtn);
+
+  const themeGrid = el('div', null, { className: 'theme-grid' });
+  const presets = Array.isArray(s.presets) && s.presets.length ? s.presets : Object.keys(AETHER_THEMES);
+  for (const preset of presets) {
+    const key = normalizePreset(preset);
+    const meta = AETHER_THEMES[key] || { name: preset, desc: '自定义天象', swatch: 'swatch-default' };
+    const cardBtn = el('button', null, {
+      type: 'button',
+      className: `theme-card ${meta.swatch}${key === activeKey ? ' active' : ''}`
+    });
+    cardBtn.append(
+      el('strong', meta.name + (key === activeKey ? ' · 当前' : '')),
+      el('small', meta.desc)
+    );
+    cardBtn.onclick = async () => {
+      cardBtn.disabled = true;
+      try {
+        await applySetting('preset', preset, `已切换至「${meta.name}」天象`);
+      } catch (err) {
+        setNotice(err);
+        cardBtn.disabled = false;
+      }
+    };
+    themeGrid.append(cardBtn);
+  }
+  visualCard.append(themeGrid);
+
+  const skinGrid = el('div', null, { className: 'skin-grid' });
+  for (const skin of COMPANION_SKINS) {
+    const b = el('button', null, {
+      type: 'button',
+      className: 'skin-card' + (s.skin === skin.id ? ' active' : '')
+    });
+    b.append(el('span', skin.icon, { className: 'skin-icon' }), el('span', skin.name));
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await applySetting('skin', skin.id, `伴生体已切换为「${skin.name}」`);
+      } catch (err) {
+        setNotice(err);
+        b.disabled = false;
+      }
+    };
+    skinGrid.append(b);
+  }
+  visualCard.append(skinGrid);
+
+  if (Array.isArray(s.saved) && s.saved.length) {
+    const savedRow = el('div', null, { className: 'chip-bar' });
+    savedRow.append(el('span', '已保存快照：', { className: 'field-label' }));
+    for (const savedName of s.saved) {
+      const chip = el('button', savedName, { type: 'button', className: 'chip' });
+      chip.onclick = () => applySetting('restore', savedName, `已恢复主题「${savedName}」`);
+      savedRow.append(chip);
+    }
+    visualCard.append(el('div', null, { className: 'row' }));
+    visualCard.append(savedRow);
+  }
+
+  // Row 2: Device Switches + Sliders & Privacy Audit
+  const twoCol = el('div', null, { className: 'grid-2' });
+  grid.append(twoCol);
+
+  const hwCard = makeCard(twoCol, '硬件控制与隐私开关', '直接复用 xr-settingsd 服务状态，无冗余协议');
+  const list = el('div', null, { className: 'setting-list' });
+
+  for (const [key, val] of Object.entries(s.levels || {})) {
+    const min = key === 'brightness' ? 1 : 0;
+    const label = key === 'volume' ? '扬声器音量' : key === 'brightness' ? '屏幕亮度' : key;
+    const box = el('div', null, { className: 'slider-block' });
+    const head = el('div', null, { className: 'slider-head' });
+    const readout = el('span', `${val}%`, { className: 'mono' });
+    head.append(el('strong', label), readout);
+    const range = el('input', null, { type: 'range', min, max: 100, value: val });
+    range.oninput = () => { readout.textContent = range.value + '%'; };
+    range.onchange = async () => {
+      range.disabled = true;
+      try {
+        await applySetting(key, Number(range.value), `${label}已调整至 ${range.value}%`);
+      } catch (err) {
+        setNotice(err);
+        range.disabled = false;
+      }
+    };
+    box.append(head, range);
+    list.append(box);
+  }
+
+  const allToggles = {
+    ...(s.controls || {}),
     convergence: s.fullscreen_convergence,
     snapshot_access: s.snapshot_access
-  })) {
-    if (typeof v === 'boolean') row(c, el('span', labels[k] || k), action(v ? '已开启' : '已关闭', () => update(k, !v)));
-  }
-  for (const [key, val] of Object.entries(s.levels ?? {})) {
-    const i = el('input', null, {
-      type: 'number',
-      min: key === 'brightness' ? 1 : 0,
-      max: 100,
-      value: val
+  };
+  for (const [key, val] of Object.entries(allToggles)) {
+    if (typeof val !== 'boolean') continue;
+    const item = el('div', null, { className: 'setting-item' });
+    const sw = el('button', null, {
+      type: 'button',
+      className: 'switch-btn',
+      ariaLabel: CONTROL_LABELS[key] || key
     });
-    row(c, el('label', key === 'volume' ? '音量 %' : '亮度 %'), i, action('应用', () => update(key, Number(i.value))));
-  }
-  const audit = card(dest, '快照审计 · 最近 64 条');
-  pre(audit, s.snapshot_events?.length ? s.snapshot_events : '暂无事件');
-}
-async function desktop(dest) {
-  const state = await request('/api/desktop', {
-    action: 'state'
-  });
-  const wm = intent => request('/api/desktop', {
-    action: 'window',
-    intent
-  });
-  const c = card(dest, '活动窗口');
-  for (const w of state.windows || []) {
-    const id = {
-      surface_id: w.surface_id,
-      window_server_generation: w.window_server_generation
+    sw.setAttribute('aria-pressed', String(val));
+    sw.onclick = async () => {
+      sw.disabled = true;
+      try {
+        await applySetting(key, !val);
+      } catch (err) {
+        setNotice(err);
+        sw.disabled = false;
+      }
     };
-    row(c, el('strong', w.title || w.app_id || w.surface_id), action('置顶', async () => {
-      await wm({
-        ...id,
-        intent: 'focus'
-      });
-      await show('desktop');
-    }), action('居中', async () => {
-      const pos = w.position_m.slice();
-      pos[0] = 0;
-      await wm({
-        ...id,
-        intent: 'move',
-        position_m: pos
-      });
-      await show('desktop');
-    }), action('关闭', async () => {
-      await wm({
-        ...id,
-        intent: 'close'
-      });
-      await show('desktop');
-    }));
+    item.append(el('span', CONTROL_LABELS[key] || key, { className: 'setting-item-title' }), sw);
+    list.append(item);
   }
-  if (!state.windows?.length) c.append(el('p', '当前没有窗口'));
-  const launch = el('input', null, {
-    placeholder: '应用 ID'
-  });
-  row(c, launch, action('启动应用', () => wm({
-    intent: 'launch',
-    app_id: launch.value
-  })), action('并排排列', async () => {
-    const win = state.windows.slice(0, 4);
-    if (win.length < 2) throw Error('至少需要两扇窗口');
+  hwCard.append(list);
+
+  // Snapshot Audit Ledger
+  const events = Array.isArray(s.snapshot_events) ? s.snapshot_events : [];
+  const auditCard = makeCard(
+    twoCol,
+    '受保护快照审计账本',
+    `保留本次会话最近 64 条 Tier-2 授权决策（共 ${events.length} 条）`
+  );
+  if (!events.length) {
+    auditCard.append(el('div', '本次会话尚无快照授权请求记录。', { className: 'empty-state' }));
+  } else {
+    const auditList = el('div', null, { className: 'audit-list' });
+    for (const entry of events.slice().reverse()) {
+      const [seq, outcome] = Array.isArray(entry) ? entry : [entry?.seq ?? '—', String(entry)];
+      const meta = AUDIT_OUTCOMES[outcome] || { text: outcome, tone: '' };
+      const row = el('div', null, { className: 'setting-item' });
+      row.append(
+        el('span', `#${seq}`, { className: 'mono' }),
+        el('span', meta.text, { className: 'pill ' + meta.tone })
+      );
+      auditList.append(row);
+    }
+    auditCard.append(auditList);
+  }
+}
+
+/* ---------- 3. Spatial Desktop ---------- */
+async function renderDesktop(dest) {
+  const state = await request('/api/desktop', { action: 'state' });
+  const windows = Array.isArray(state.windows) ? state.windows : [];
+  const wm = intent => request('/api/desktop', { action: 'window', intent });
+
+  const grid = el('div', null, { className: 'panel-grid' });
+  dest.append(grid);
+
+  const arrangeBtn = makeButton('一键并排排列', async () => {
+    const slice = windows.slice(0, 4);
+    if (slice.length < 2) throw new Error('至少需要两扇打开的窗口才能并排排列');
     await wm({
       intent: 'layout',
-      windows: win.map((w, i) => ({
+      windows: slice.map((w, i) => ({
         surface_id: w.surface_id,
         window_server_generation: w.window_server_generation,
-        position_m: [(i - (win.length - 1) / 2) * .65, w.position_m[1], w.position_m[2]]
+        position_m: [(i - (slice.length - 1) / 2) * 0.65, w.position_m[1], w.position_m[2]]
       }))
     });
     await show('desktop');
-  }));
-  const t = card(dest, '焦点文本与剪贴板');
-  const text = el('textarea', null, {
-    'ariaLabel': '输入文本'
-  });
-  t.append(text);
-  row(t, action('输入到焦点窗', () => request('/api/desktop', {
-    action: 'text',
-    text: text.value
-  })), action('写入会话剪贴板', () => request('/api/desktop', {
-    action: 'clipboard-write',
-    text: text.value
-  })), action('读取会话剪贴板', async () => {
-    text.value = (await request('/api/desktop', {
-      action: 'clipboard-read'
-    })).text || '';
-  }));
+    setNotice('已完成空间窗口并排整理', true);
+  }, 'btn-primary btn-sm');
+
+  const winCard = makeCard(grid, `活动空间窗口（${windows.length}）`, '置顶、视野居中、关闭窗口或快速拉起应用', arrangeBtn);
+
+  if (!windows.length) {
+    winCard.append(el('div', '当前空间桌面没有打开的应用窗口。', { className: 'empty-state' }));
+  } else {
+    const list = el('div', null, { className: 'setting-list' });
+    for (const w of windows) {
+      const id = { surface_id: w.surface_id, window_server_generation: w.window_server_generation };
+      const pos = Array.isArray(w.position_m) ? w.position_m.map(n => Number(n).toFixed(2)).join(', ') : '—';
+      const item = el('div', null, { className: 'item-card' });
+      const meta = el('div', null, { className: 'item-meta' });
+      const titleRow = el('div', null, { className: 'item-title' });
+      titleRow.append(el('span', w.title || w.app_id || w.surface_id));
+      if (w.focused) titleRow.append(el('span', '当前焦点', { className: 'pill pill-accent' }));
+      meta.append(titleRow, el('div', `${w.app_id || 'window'} · 空间坐标 (${pos}) m`, { className: 'item-sub mono' }));
+
+      const btns = el('div', null, { className: 'row' });
+      btns.append(
+        makeButton('置顶聚焦', async () => {
+          await wm({ ...id, intent: 'focus' });
+          await show('desktop');
+        }, 'btn-secondary btn-sm'),
+        makeButton('视野居中', async () => {
+          const nextPos = w.position_m.slice();
+          nextPos[0] = 0;
+          await wm({ ...id, intent: 'move', position_m: nextPos });
+          await show('desktop');
+        }, 'btn-secondary btn-sm'),
+        makeButton('关闭', async () => {
+          await wm({ ...id, intent: 'close' });
+          await show('desktop');
+        }, 'btn-danger btn-sm')
+      );
+      item.append(meta, btns);
+      list.append(item);
+    }
+    winCard.append(list);
+  }
+
+  // Quick Launch Bar
+  const quickChips = el('div', null, { className: 'chip-bar' });
+  for (const app of [
+    { label: '空间设置', id: 'org.openkylin.XRSettings' },
+    { label: '空间文件', id: 'org.openkylin.XRFiles' },
+    { label: '空间影院', id: 'org.openkylin.XRCinema' },
+    { label: 'Pluma 文本', id: 'pluma' }
+  ]) {
+    const chip = el('button', '+ 启动 ' + app.label, { type: 'button', className: 'chip' });
+    chip.onclick = async () => {
+      try {
+        await wm({ intent: 'launch', app_id: app.id });
+        setNotice(`已发送启动请求：${app.label}`, true);
+        setTimeout(() => show('desktop'), 800);
+      } catch (err) {
+        setNotice(err);
+      }
+    };
+    quickChips.append(chip);
+  }
+  const launchInput = el('input', null, { placeholder: '输入自定义应用 ID（如 firefox、qterminal、pluma）' });
+  const launchRow = el('div', null, { className: 'input-group' });
+  launchRow.append(launchInput, makeButton('启动应用', async () => {
+    const appId = launchInput.value.trim();
+    if (!appId) throw new Error('请输入要启动的应用 ID');
+    await wm({ intent: 'launch', app_id: appId });
+    launchInput.value = '';
+    setNotice(`已发送启动请求：${appId}`, true);
+  }, 'btn-primary'));
+
+  const launchBox = el('div', null, { className: 'panel-grid' });
+  launchBox.append(quickChips, launchRow);
+  winCard.append(el('div', null, { className: 'card-head' }), launchBox);
+
+  // Text & Clipboard Card
+  const clipCard = makeCard(grid, '跨端文本输入与剪贴板协同', '在电脑键盘上直接向头显焦点窗口打字，或双向同步会话剪贴板');
+  const textArea = el('textarea', null, { ariaLabel: '输入文本', placeholder: '在此输入要发送到头显焦点窗口的文字或剪贴板内容（Ctrl+Enter 直接发送）…' });
+  const sendText = async () => {
+    await request('/api/desktop', { action: 'text', text: textArea.value });
+    setNotice('已输入至头显焦点窗口', true);
+  };
+  textArea.onkeydown = e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      sendText().catch(setNotice);
+    }
+  };
+  const clipActions = el('div', null, { className: 'row' });
+  clipActions.append(
+    makeButton('直接输入到焦点窗', sendText, 'btn-primary'),
+    makeButton('写入头显剪贴板', async () => {
+      await request('/api/desktop', { action: 'clipboard-write', text: textArea.value });
+      setNotice('已写入头显会话剪贴板', true);
+    }, 'btn-secondary'),
+    makeButton('读取头显剪贴板', async () => {
+      const res = await request('/api/desktop', { action: 'clipboard-read' });
+      textArea.value = res.text || '';
+      setNotice('已拉取头显剪贴板内容', true);
+    }, 'btn-ghost')
+  );
+  clipCard.append(textArea, el('div', null, { className: 'card-head' }), clipActions);
 }
-async function agent(dest) {
-  const c = card(dest, '受管 xros 会话');
-  const input = el('textarea', null, {
-    placeholder: '输入空间编舞指令'
-  });
-  c.append(input);
-  const events = el('pre', '', {
-    ariaLive: 'polite'
-  });
+
+/* ---------- 4. DSH Cognitive Agent ---------- */
+async function renderAgent(dest) {
+  const layout = el('div', null, { className: 'agent-layout' });
+  dest.append(layout);
+
+  const chatCard = makeCard(layout, '知微 · DSH 空间智能体', '直连受管 xros profile，实时流式呈现 Cordis 工具调用与空间编舞执行结果');
+  const feed = el('div', null, { className: 'chat-feed', ariaLive: 'polite' });
+  const emptyHint = el('div', '发送自然语言指令让空间智能体为你切换天象、整理多窗布局、弹出 A2XRUI 控制卡或诊断系统状态。', { className: 'chat-empty' });
+  feed.append(emptyHint);
+
+  const prompts = [
+    '切换到星野天象，准备夜间阅读',
+    '把当前打开的窗口并排居中整理好',
+    '打开阅读空间环境调节卡片',
+    '检查当前空间窗口与天象状态'
+  ];
+  const chipBar = el('div', null, { className: 'chip-bar' });
+  const input = el('textarea', null, { placeholder: '输入空间指令，例如「切到流霞并整理窗口」（Enter 发送，Shift+Enter 换行）…' });
+  for (const samplePrompt of prompts) {
+    const c = el('button', samplePrompt, { type: 'button', className: 'chip' });
+    c.onclick = () => { input.value = samplePrompt; input.focus(); };
+    chipBar.append(c);
+  }
+
   const ctrl = new AbortController();
   stopPanel = () => ctrl.abort();
-  row(c, action('发送', async () => {
-    events.textContent = '';
-    const response = await call('/api/dsh', {
-      prompt: input.value
-    }, {
-      signal: ctrl.signal
-    });
+
+  const sendPrompt = async () => {
+    const promptText = input.value.trim();
+    if (!promptText) return;
+    emptyHint.remove();
+    feed.append(el('div', promptText, { className: 'chat-msg chat-user' }));
+    input.value = '';
+    feed.scrollTop = feed.scrollHeight;
+
+    const replyBox = el('div', '正在思考并调度空间工具…', { className: 'chat-msg chat-assistant' });
+    feed.append(replyBox);
+    feed.scrollTop = feed.scrollHeight;
+
+    const response = await callApi('/api/dsh', { prompt: promptText }, { signal: ctrl.signal });
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let pending = '';
+    let finalText = '';
     for (;;) {
       const part = await reader.read();
       if (part.done) break;
@@ -278,279 +733,412 @@ async function agent(dest) {
       pending = lines.pop();
       for (const line of lines) {
         if (!line.trim()) continue;
-        const e = JSON.parse(line);
-        events.textContent += (e.type === 'final' ? e.text : e.type === 'tool_call' ? e.tool + ' → ' + e.id : e.type === 'tool_result' ? e.id + ' · ' + e.status : e.error || e.type) + '\n';
-        events.scrollTop = events.scrollHeight;
+        const ev = JSON.parse(line);
+        if (ev.type === 'tool_call') {
+          const pill = el('div', `⚡ 调用工具 ${ev.tool} (${ev.id})`, { className: 'chat-tool' });
+          feed.insertBefore(pill, replyBox);
+        } else if (ev.type === 'tool_result') {
+          const pill = el('div', `✓ 工具完成 ${ev.id} · ${ev.status}`, { className: 'chat-tool' });
+          feed.insertBefore(pill, replyBox);
+        } else if (ev.type === 'final') {
+          finalText = ev.text || '执行完成。';
+          replyBox.textContent = finalText;
+        } else if (ev.error) {
+          replyBox.textContent = '执行失败：' + ev.error;
+        }
+        feed.scrollTop = feed.scrollHeight;
       }
     }
-  }));
-  c.append(events);
-  const cards = card(dest, 'A2XRUI 实时部件与提交增量');
-  const stats = pre(cards, '等待桌面数据');
-  let previous,
-    reading = false;
-  const sample = async () => {
-    if (reading || ctrl.signal.aborted) return;
-    reading = true;
-    try {
-      const s = await request('/api/desktop', {
-        action: 'state'
-      });
-      const cur = s.stats?.shm_commits;
-      stats.textContent = JSON.stringify({
-        widgets: s.widget_outline ?? null,
-        shm_commits: cur ?? null,
-        shm_commit_delta: previous == null || cur == null ? null : cur - previous,
-        scene_transactions: s.stats?.scene_transactions ?? null
-      }, null, 2);
-      previous = cur;
-    } catch (e) {
-      stats.textContent = e.message;
-    } finally {
-      reading = false;
+    if (!finalText && replyBox.textContent.startsWith('正在思考')) {
+      replyBox.textContent = '空间编舞流已结束。';
     }
   };
+
+  const sendBtn = makeButton('发送指令', sendPrompt, 'btn-primary');
+  input.onkeydown = e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendBtn.click();
+    }
+  };
+
+  const actionRow = el('div', null, { className: 'row-between' });
+  actionRow.append(el('span', '零重绘保障：仅更新变换矩阵与声明式微件', { className: 'card-sub' }), sendBtn);
+  chatCard.append(feed, chipBar, input, el('div', null, { className: 'card-head' }), actionRow);
+
+  // Side Telemetry Card
+  const zeroBadge = el('span', '监测中', { className: 'pill pill-ok' });
+  const statCard = makeCard(layout, 'A2XRUI 微件与零重绘监控', '每秒采样 WM 语义状态', zeroBadge);
+  const kpiList = el('div', null, { className: 'setting-list' });
+  const makeStatRow = title => {
+    const row = el('div', null, { className: 'setting-item' });
+    const val = el('span', '—', { className: 'mono' });
+    row.append(el('span', title, { className: 'setting-item-title' }), val);
+    kpiList.append(row);
+    return val;
+  };
+  const vCommits = makeStatRow('客户端 SHM 提交总数');
+  const vDelta = makeStatRow('本秒重绘增量');
+  const vTx = makeStatRow('场景原子事务数');
+  const widgetPre = el('pre', '当前无活跃 A2XRUI 空间微件', { className: 'code-block' });
+  statCard.append(kpiList, widgetPre);
+
+  let prevCommits = null;
+  let busy = false;
+  const sample = async () => {
+    if (busy || ctrl.signal.aborted) return;
+    busy = true;
+    try {
+      const s = await request('/api/desktop', { action: 'state' }, { signal: ctrl.signal });
+      const cur = s.stats?.shm_commits;
+      const delta = prevCommits == null || cur == null ? 0 : cur - prevCommits;
+      vCommits.textContent = cur == null ? '—' : String(cur);
+      vDelta.textContent = String(delta);
+      vTx.textContent = String(s.stats?.scene_transactions ?? '—');
+      zeroBadge.textContent = delta === 0 ? '零重绘正常' : `+${delta} 次提交`;
+      zeroBadge.className = 'pill ' + (delta === 0 ? 'pill-ok' : 'pill-warn');
+      widgetPre.textContent = s.widget_outline?.length
+        ? JSON.stringify(s.widget_outline, null, 2)
+        : '当前无活跃 A2XRUI 空间微件';
+      prevCommits = cur;
+    } catch {}
+    busy = false;
+  };
   await sample();
-  if (!ctrl.signal.aborted) watch = setInterval(sample, 1000);
+  if (!ctrl.signal.aborted) watchTimer = setInterval(sample, 1000);
 }
-async function session(dest) {
-  const s = await request('/api/session', {
-    action: 'state'
-  });
-  const c = card(dest, '会话管理器与切片');
-  pre(c, s);
-  if (s.manager?.display_modes?.length > 1) {
-    c.append(el('label', '显示模式'));
-    pick(c, s.manager.display_modes, s.manager.display_mode, async mode => {
-      await request('/api/session', {
-        action: 'switch',
-        mode
+
+/* ---------- 5. Session & Synapse ---------- */
+async function renderSession(dest) {
+  const [s, syn] = await Promise.all([
+    request('/api/session', { action: 'state' }),
+    request('/api/synapse', { op: 'status' })
+  ]);
+
+  const grid = el('div', null, { className: 'panel-grid' });
+  dest.append(grid);
+
+  const mgr = s.manager || {};
+  const modePill = el('span', mgr.display_mode || 'native', { className: 'pill pill-accent' });
+  const sesCard = makeCard(grid, '会话管理器与双切片隔离', '实时渲染层（xr-realtime.slice）与认知服务层（xr-cognitive.slice）物理隔离', modePill);
+
+  if (Array.isArray(mgr.display_modes) && mgr.display_modes.length > 1) {
+    const seg = el('div', null, { className: 'segmented' });
+    for (const mode of mgr.display_modes) {
+      const b = el('button', mode, {
+        type: 'button',
+        className: mode === mgr.display_mode ? 'active' : ''
       });
-      await show('session');
-    });
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await request('/api/session', { action: 'switch', mode });
+          await show('session');
+          setNotice(`已切换显示模式：${mode}`, true);
+        } catch (err) {
+          setNotice(err);
+          b.disabled = false;
+        }
+      };
+      seg.append(b);
+    }
+    const modeRow = el('div', null, { className: 'setting-item' });
+    modeRow.append(el('span', '显示会话模式切换', { className: 'setting-item-title' }), seg);
+    sesCard.append(modeRow);
   }
-  const d = card(dest, 'Synapse 五域');
-  const r = await request('/api/synapse', {
-    op: 'status'
-  });
-  for (const realm of r.realms) {
-    const change = async state => {
-      await request('/api/synapse', {
-        op: 'schedule',
-        realm: realm.realm,
-        state
-      });
-      await show('session');
-    };
-    const group = row(d, el('strong', realm.realm), el('span', realm.state ?? '未连接'));
-    if (realm.state) group.append(action('冻结', () => change('frozen')), action('唤醒', () => change('active')));
+
+  const rawDetails = el('details', null, { className: 'raw-details' });
+  rawDetails.append(
+    el('summary', '展开完整会话与 cgroup 切片 JSON 状态'),
+    el('pre', JSON.stringify(s, null, 2), { className: 'code-block' })
+  );
+  sesCard.append(rawDetails);
+
+  // Synapse 5 Realms
+  const realms = Array.isArray(syn.realms) ? syn.realms : [];
+  const synCard = makeCard(grid, '灵犀 · Synapse 异构融合五域', '本地虚拟安卓、实体手机与跨端桌面点对点加密接入与按需冻结回收');
+  const realmGrid = el('div', null, { className: 'grid-2' });
+  for (const r of realms) {
+    const card = el('div', null, { className: 'item-card' });
+    const meta = el('div', null, { className: 'item-meta' });
+    const stateText = r.state || '未连接';
+    const pillClass = r.state === 'active' ? 'pill-ok' : r.state === 'frozen' ? 'pill-warn' : '';
+    const title = el('div', null, { className: 'item-title' });
+    title.append(
+      el('span', REALM_NAMES[r.realm] || r.realm),
+      el('span', stateText, { className: 'pill ' + pillClass })
+    );
+    meta.append(title, el('div', `域标识：${r.realm}`, { className: 'item-sub mono' }));
+    card.append(meta);
+
+    if (r.state) {
+      const actions = el('div', null, { className: 'row' });
+      const schedule = async nextState => {
+        await request('/api/synapse', { op: 'schedule', realm: r.realm, state: nextState });
+        await show('session');
+      };
+      actions.append(
+        makeButton('冻结省电', () => schedule('frozen'), 'btn-ghost btn-sm'),
+        makeButton('立即唤醒', () => schedule('active'), 'btn-secondary btn-sm')
+      );
+      card.append(actions);
+    }
+    realmGrid.append(card);
   }
+  synCard.append(realmGrid);
 }
-async function files(dest) {
-  for (const library of ['media', 'logs']) {
-    const title = library === 'media' ? '用户媒体' : '用户日志';
-    const c = card(dest, title);
-    const content = el('div');
-    c.append(content);
+
+/* ---------- 6. Sandboxed Files & Logs ---------- */
+async function renderFiles(dest) {
+  const twoCol = el('div', null, { className: 'grid-2' });
+  dest.append(twoCol);
+
+  for (const lib of [
+    { id: 'media', title: '用户媒体库（Videos）', desc: '上传影片至空间影院或下载本机录屏 MP4（单文件 <= 512 MiB）' },
+    { id: 'logs', title: '会话诊断日志（Logs）', desc: '只读查看与下载头显运行时日志与性能追踪报告' }
+  ]) {
+    const card = makeCard(twoCol, lib.title, lib.desc);
+    const body = el('div');
+    card.append(body);
+
     async function browse(directory) {
       const view = el('div');
-      content.replaceChildren(view);
-      const api = (action, more = {}) => request('/api/files', {
-        library,
-        directory,
-        action,
-        ...more
-      });
-      if (directory.length) row(view, action('上一级', () => browse(directory.slice(0, -1))), el('span', directory.join(' / ')));
+      body.replaceChildren(view);
+      const api = (action, more = {}) => request('/api/files', { library: lib.id, directory, action, ...more });
+
+      if (directory.length) {
+        const nav = el('div', null, { className: 'row' });
+        nav.append(
+          makeButton('← 上一级', () => browse(directory.slice(0, -1)), 'btn-ghost btn-sm'),
+          el('span', '/ ' + directory.join(' / '), { className: 'mono card-sub' })
+        );
+        view.append(nav);
+      }
+
       try {
         const list = await api('list');
-        for (const item of list.entries) {
-          if (item.directory) {
-            row(view, action(item.name + ' /', () => browse([...directory, item.name])));
-            continue;
+        const entries = Array.isArray(list.entries) ? list.entries : [];
+        if (!entries.length) {
+          view.append(el('div', '当前目录为空', { className: 'empty-state' }));
+        } else {
+          for (const item of entries) {
+            const row = el('div', null, { className: 'file-row' });
+            if (item.directory) {
+              row.append(
+                el('span', '📁 ' + item.name),
+                makeButton('打开目录', () => browse([...directory, item.name]), 'btn-ghost btn-sm')
+              );
+            } else {
+              const left = el('div');
+              left.append(
+                el('div', item.name, { className: 'item-title' }),
+                el('div', formatBytes(item.bytes), { className: 'item-sub mono' })
+              );
+              row.append(left, makeButton('下载', async () => {
+                const res = await callApi('/api/files/download', { library: lib.id, directory, name: item.name });
+                const url = URL.createObjectURL(await res.blob());
+                const a = el('a', null, { href: url, download: item.name });
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }, 'btn-secondary btn-sm'));
+            }
+            view.append(row);
           }
-          row(view, el('span', item.name + ' · ' + item.bytes + ' B'), action('下载', async () => {
-            const response = await call('/api/files/download', {
-              library,
-              directory,
-              name: item.name
-            });
-            const url = URL.createObjectURL(await response.blob());
-            const a = el('a', null, {
-              href: url,
-              download: item.name
-            });
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-          }));
         }
-        const upload = el('input', null, {
-          type: 'file'
-        });
-        row(view, upload, action('上传文件', async () => {
-          const file = upload.files[0];
-          if (!file || file.size > 512 * 1024 * 1024) throw Error('请选择不超过 512 MiB 的文件');
-          const meta = new TextEncoder().encode(JSON.stringify({library, directory, name: file.name}));
-          await call('/api/files/upload', null, {headers: {Authorization: 'Bearer ' + bearer,
-            'Content-Type': 'application/octet-stream', 'X-XR-File': btoa(String.fromCharCode(...meta))}, body: file});
+
+        const zone = el('div', null, { className: 'upload-zone' });
+        const fileInput = el('input', null, { type: 'file' });
+        zone.append(fileInput, makeButton('上传到此目录', async () => {
+          const file = fileInput.files?.[0];
+          if (!file) throw new Error('请先选择要上传的文件');
+          if (file.size > 512 * 1024 * 1024) throw new Error('单个文件不可超过 512 MiB');
+          const headerVal = utf8ToBase64(JSON.stringify({ library: lib.id, directory, name: file.name }));
+          await callApi('/api/files/upload', null, {
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-XR-File': headerVal
+            },
+            body: file
+          });
+          setNotice(`已上传：${file.name}`, true);
           await browse(directory);
-        }));
-      } catch (e) {
-        view.append(el('p', e.message));
+        }, 'btn-primary btn-sm'));
+        view.append(zone);
+      } catch (err) {
+        view.append(el('div', err.message, { className: 'empty-state' }));
       }
     }
     await browse([]);
   }
 }
-function pty(dest) {
-  const c = card(dest, '隔离终端');
-  const secret = el('input', null, {
-      type: 'password',
-      placeholder: '独立终端令牌',
-      autocomplete: 'off'
-    }),
-    log = el('pre', ''),
-    line = el('input', null, {
-      placeholder: '命令'
-    });
-  let ws;
+
+/* ---------- 7. Optional Authenticated PTY Terminal ---------- */
+function renderTerminal(dest) {
+  const card = makeCard(dest, '开发者隔离终端（PTY）', '独立二次凭证鉴权，默认普通会话用户，与 DSH 认知面彻底隔离');
+  const secret = el('input', null, { type: 'password', placeholder: '输入独立终端凭证（Terminal Credential）', autocomplete: 'off' });
+  const screen = el('pre', '终端未连接。请输入独立终端凭证并点击「建立连接」。\n', { className: 'terminal-screen' });
+  const cmdInput = el('input', null, { placeholder: '输入 Shell 命令后按 Enter 发送…', disabled: true });
+  let ws = null;
+
   stopPanel = () => ws?.close();
-  row(c, secret, action('打开终端', async () => {
-    const {
-      ticket
-    } = await request('/api/terminal', {
-      credential: secret.value
-    });
+
+  const authRow = el('div', null, { className: 'input-group' });
+  authRow.append(secret, makeButton('建立连接', async () => {
+    const { ticket } = await request('/api/terminal', { credential: secret.value });
     secret.value = '';
-    ws = new WebSocket('ws://' + location.host + '/terminal', 'xr-pty.' + ticket);
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    ws = new WebSocket(proto + location.host + '/terminal', 'xr-pty.' + ticket);
     ws.binaryType = 'arraybuffer';
     const decoder = new TextDecoder();
-    ws.onmessage = e => {
-      log.textContent = (log.textContent + decoder.decode(e.data, {
-        stream: true
-      })).slice(-65536);
-      log.scrollTop = log.scrollHeight;
+    ws.onopen = () => {
+      screen.textContent = '';
+      cmdInput.disabled = false;
+      cmdInput.focus();
+    };
+    ws.onmessage = ev => {
+      screen.textContent = (screen.textContent + decoder.decode(ev.data, { stream: true })).slice(-65536);
+      screen.scrollTop = screen.scrollHeight;
     };
     ws.onclose = () => {
-      log.textContent += '\n终端已关闭\n';
+      screen.textContent += '\n[终端连接已关闭]\n';
+      cmdInput.disabled = true;
     };
-  }));
-  c.append(log);
-  row(c, line, action('发送', () => {
-    ws.send(line.value + '\n');
-    line.value = '';
-  }), action('中断', () => ws.send('\u0003')), action('断开', () => ws.close()));
-  line.onkeydown = e => {
-    if (e.key === 'Enter' && ws?.readyState === 1) {
-      ws.send(line.value + '\n');
-      line.value = '';
-    }
+  }, 'btn-primary'));
+
+  const sendLine = () => {
+    if (ws?.readyState !== 1) return;
+    ws.send(cmdInput.value + '\n');
+    cmdInput.value = '';
   };
+  cmdInput.onkeydown = e => {
+    if (e.key === 'Enter') sendLine();
+  };
+
+  const cmdRow = el('div', null, { className: 'row' });
+  cmdRow.append(
+    cmdInput,
+    makeButton('发送', sendLine, 'btn-secondary btn-sm'),
+    makeButton('Ctrl+C 中断', () => ws?.readyState === 1 && ws.send('\u0003'), 'btn-ghost btn-sm'),
+    makeButton('清空', () => { screen.textContent = ''; }, 'btn-ghost btn-sm'),
+    makeButton('断开', () => ws?.close(), 'btn-danger btn-sm')
+  );
+  card.append(authRow, screen, cmdRow);
 }
-function monitor(dest) {
-  const timing = card(dest, '实时呈现');
-  const stats = el('output');
-  timing.append(stats);
-  const view = card(dest, '按需预览');
-  const select = el('select');
-  for (const [value,text] of [['display','头显左眼'],['0','跟踪相机 1'],['1','跟踪相机 2'],['2','跟踪相机 3'],['3','跟踪相机 4'],['4','彩色相机 · 左'],['5','彩色相机 · 右']]) {
-    select.append(el('option',text,{value}));
-  }
-  const canvas = el('canvas');
-  canvas.hidden = true;
-  const button = el('button','开始预览');
-  row(view,select,button);
-  view.append(canvas);
-  let preview = false, closed = false, timer;
-  const abort = new AbortController();
-  button.onclick = () => {
-    preview = !preview;
-    button.textContent = preview ? '停止预览' : '开始预览';
-    canvas.hidden = !preview;
-  };
-  async function poll() {
+
+/* ---------- Navigation & Session Lifecycle ---------- */
+function updateSidebarTelemetry(hz, gpuMs) {
+  const elNode = $('#sidebar-telemetry');
+  if (!elNode) return;
+  const parts = [];
+  if (hz != null) parts.push(hz.toFixed(1) + ' Hz');
+  if (gpuMs != null) parts.push('GPU ' + gpuMs.toFixed(2) + ' ms');
+  elNode.textContent = parts.length ? parts.join(' · ') : '会话在线 · 待机中';
+}
+
+function startSidebarHeartbeat() {
+  clearInterval(sidebarTimer);
+  const tick = async () => {
+    if (!bearer || activePanel === 'monitor') return;
     try {
-      const post = async data => (await call('/api/monitor', data, {signal:abort.signal})).json();
-      const m = await post({action:'state'});
-      const gpu = m.frames.at(-1)?.gpu_ms;
-      stats.textContent = [m.phase, m.completed_hz == null ? '等待呈现计数' : m.completed_hz.toFixed(1)+' Hz',
-        gpu == null ? '等待 GPU 时间戳' : 'GPU '+gpu.toFixed(2)+' ms'].filter(Boolean).join(' · ');
-      if (preview) {
-        const source = select.value;
-        const f = await post(source === 'display' ? {action:'display'} : {action:'camera',camera:Number(source)});
-        if (preview && source === select.value && !closed) {
-          const rgb = atob(f.rgb), ctx = canvas.getContext('2d');
-          canvas.width=f.width; canvas.height=f.height;
-          const img=ctx.createImageData(f.width,f.height);
-          for(let i=0,j=0;i<rgb.length;i+=3,j+=4) {
-            img.data[j]=rgb.charCodeAt(i); img.data[j+1]=rgb.charCodeAt(i+1);
-            img.data[j+2]=rgb.charCodeAt(i+2); img.data[j+3]=255;
-          }
-          ctx.putImageData(img,0,0);
-        }
-      }
-      if(!closed) notice('');
-    } catch(e) { if(!closed) notice(e); }
-    if(!closed) timer=setTimeout(poll,1000);
-  }
-  poll();
-  return () => { closed=true; clearTimeout(timer); abort.abort(); };
+      const m = await request('/api/monitor', { action: 'state' });
+      updateSidebarTelemetry(m.completed_hz, m.frames?.at(-1)?.gpu_ms ?? null);
+    } catch {}
+  };
+  tick();
+  sidebarTimer = setInterval(tick, 4000);
 }
+
 async function show(key) {
-  const generation = ++revision;
+  const gen = ++revision;
   stopPanel?.();
   stopPanel = null;
-  clearInterval(watch);
-  panel = key;
+  clearInterval(watchTimer);
+  activePanel = key;
   root.replaceChildren();
-  $('#notice').textContent = '';
-  $('#heading').textContent = names[key];
-  document.querySelectorAll('[data-panel]').forEach(b => b.setAttribute('aria-current', b.dataset.panel === key ? 'page' : 'false'));
+  setNotice('');
+
+  const meta = PANEL_META[key] || { title: key, eyebrow: 'OPENKYLIN XR' };
+  $('#heading').textContent = meta.title;
+  $('#panel-eyebrow').textContent = meta.eyebrow;
+  document.querySelectorAll('[data-panel]').forEach(btn => {
+    btn.setAttribute('aria-current', btn.dataset.panel === key ? 'page' : 'false');
+  });
+
   const dest = el('div');
   root.append(dest);
   try {
     if (key === 'monitor') {
-      stopPanel = monitor(dest);
+      stopPanel = renderMonitor(dest);
     } else if (key === 'replay') {
-      const clean = await mountReplay(dest, request);
-      if (generation === revision) stopPanel = clean;else clean?.();
+      const cleanup = await mountReplay(dest, request);
+      if (gen === revision) stopPanel = cleanup;
+      else cleanup?.();
     } else {
-      const render = {
-        settings,
-        desktop,
-        agent,
-        session,
-        files,
-        terminal: pty
-      }[key];
-      await render(dest);
+      const handlers = {
+        settings: renderSettings,
+        desktop: renderDesktop,
+        agent: renderAgent,
+        session: renderSession,
+        files: renderFiles,
+        terminal: renderTerminal
+      };
+      await handlers[key](dest);
     }
-  } catch (e) {
-    if (generation === revision) notice(e);
+  } catch (err) {
+    if (gen === revision) setNotice(err);
   }
 }
-$('#login').onsubmit = async e => {
-  e.preventDefault();
-  bearer = token.value;
+
+async function connectWithToken(candidateToken, saveToSession) {
+  bearer = candidateToken.trim();
   try {
-    const s = await request('/api/connect');
+    const info = await request('/api/connect');
     $('#login-error').textContent = '';
-    token.value = '';
+    tokenInput.value = '';
+    if (saveToSession) sessionStorage.setItem(SESSION_TOKEN_KEY, bearer);
+    else sessionStorage.removeItem(SESSION_TOKEN_KEY);
+
+    $('#login-shell').hidden = true;
     $('#login').hidden = true;
     $('#workspace').hidden = false;
-    $('#connection').textContent = '本地会话已连接';
-    document.querySelector('[data-panel=terminal]').hidden = !s.terminal_enabled;
-    await show('settings');
-  } catch (e) {
+    $('#connection').textContent = location.hostname + ' 已连接';
+    document.querySelector('[data-panel="terminal"]').hidden = !info.terminal_enabled;
+    startSidebarHeartbeat();
+    await show('monitor');
+  } catch (err) {
     bearer = '';
-    $('#login-error').textContent = e.message;
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    $('#login-error').textContent = err.message || '令牌校验失败';
   }
+}
+
+$('#toggle-token').onclick = () => {
+  const showText = tokenInput.type === 'password';
+  tokenInput.type = showText ? 'text' : 'password';
+  $('#toggle-token').textContent = showText ? '隐藏' : '显示';
 };
-document.querySelectorAll('[data-panel]').forEach(b => b.onclick = () => show(b.dataset.panel));
-$('#refresh').onclick = () => show(panel);
+
+$('#login').onsubmit = async e => {
+  e.preventDefault();
+  await connectWithToken(tokenInput.value, $('#remember-session').checked);
+};
+
+document.querySelectorAll('[data-panel]').forEach(btn => {
+  btn.onclick = () => show(btn.dataset.panel);
+});
+
+$('#refresh').onclick = () => show(activePanel);
+
 $('#disconnect').onclick = () => {
   bearer = '';
+  sessionStorage.removeItem(SESSION_TOKEN_KEY);
   stopPanel?.();
-  clearInterval(watch);
+  clearInterval(watchTimer);
+  clearInterval(sidebarTimer);
   location.reload();
 };
+
+const savedToken = sessionStorage.getItem(SESSION_TOKEN_KEY);
+if (savedToken && savedToken.length >= 32) {
+  connectWithToken(savedToken, true);
+}
