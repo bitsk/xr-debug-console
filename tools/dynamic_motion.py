@@ -23,8 +23,15 @@ SCENES = {
 def pose(angle):
     yaw = math.radians(angle)
     # Forward is -Z. The neck pivot stays at (0, 0, +RADIUS) in tracking space.
-    return {"head": {"angles": [angle, 0, 0], "position": [
-        -RADIUS * math.sin(yaw), 0, RADIUS * (1 - math.cos(yaw))]}}
+    centre = [-RADIUS * math.sin(yaw), 0, RADIUS * (1 - math.cos(yaw))]
+    hands = []
+    # Hands remain in front of the seated wearer, with the two rays at rest.
+    for side in (-1, 1):
+        lateral, forward = side * 0.23, -0.42
+        hands.append({"origin": [round(centre[0] + lateral * math.cos(yaw) + forward * math.sin(yaw), 6),
+                                 -0.24, round(centre[2] - lateral * math.sin(yaw) + forward * math.cos(yaw), 6)],
+                      "direction": [round(-math.sin(yaw), 6), 0, round(-math.cos(yaw), 6)]})
+    return {"head": {"angles": [angle, 0, 0], "position": centre}, "hands": hands}
 
 
 def request(op, payload=None):
@@ -90,7 +97,7 @@ def run(output):
                 raise RuntimeError("playback did not complete")
             output.write_text(json.dumps(dict(
                 onset_bounds_ns=[onset, onset], segments_seconds=spans,
-                samples=len(rows), replay_target_hz=RATE, neck_radius_m=RADIUS,
+                samples=len(rows), replay_target_hz=RATE, neck_radius_m=RADIUS, synthetic_controllers=2,
                 measured_interval_ns=end["elapsed_ns"]-state["elapsed_ns"],
                 actual_sequence_delta=end["sequence"]-state["sequence"],
                 missed_ticks_delta=end["missed_ticks"]-state["missed_ticks"],
