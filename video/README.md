@@ -41,7 +41,6 @@ systemctl start a081-remote-video.service
 
 浏览器分别显示本统计间隔的 `ΔjitterBufferDelay / ΔjitterBufferEmittedCount`、`ΔtotalDecodeTime / ΔframesDecoded`，以及实际选中ICE candidate pair的 `currentRoundTripTime`；字段缺失、计数重置或分母为0时显示未知。原始累计值和差值保留在 `mixVideoObservation.browser_latency`，定义遵循 [W3C WebRTC Statistics](https://w3c.github.io/webrtc-stats/)。这些值与设备阶段独立，不提供未经同步测量的单程或端到端延迟。阶段统计已实测：管道扩为 1MiB 后，采集完成→读完整帧的 P50 从 15.964ms 降为 5.025ms；这没有使真实视频达到 60fps。
 
-采集程序默认仍为原CPU入口。显式 `--capture` / `MIX_VIDEO_CAPTURE` 只允许该入口、`/opt/mix-remote-video-gpu/nv12-capture-gpu` 或独立 `/opt/mix-remote-video-gpu-specialized/nv12-capture-gpu`；设备当前显式选用已验原 GPU 入口，专门化入口保留但未选中；程序本身不自动切换。管道缓存、采集节拍、去重、PTS、编码参数和现有追踪门限不因阶段计时而改变。
 
 全分辨率已在真实浏览器解码验证：3664×1920/30fps/40Mbps请求，热态短窗口实际解码21.63fps、浏览器丢帧增量0。2560×1342/60fps/37Mbps请求实测33.02fps，1280×672/60fps/8Mbps请求实测37.65fps。以上是独立短窗口，非持续性能承诺。原生档采集P50约19.27ms，采集完成至读完整帧28.32ms、编码输入至VCL输出17.39ms；分位数不能直接相加。证据 `reports/device/debug-ui-fullres-r1/`。
 
