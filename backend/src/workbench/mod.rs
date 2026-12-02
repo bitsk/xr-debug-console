@@ -50,7 +50,9 @@ fn asset(name: &str) -> Option<(&'static [u8], &'static str)> {
     })
 }
 fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
-    let request = match Request::read(&stream) {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+    let mut input = io::BufReader::new(stream.try_clone()?);
+    let (mut request, length) = match Request::read_headers(&mut input) {
         Ok(r) => r,
         Err(_) => {
             return http::json_reply(&mut stream, 400, &json!({"error":"Invalid request"}), false)
@@ -93,6 +95,30 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
     }
     if request.method != "POST" {
         return http::json_reply(&mut stream, 404, &json!({"error":"Unknown route"}), false);
+    }
+    if request.path == "/api/files/upload" {
+        let header = request
+            .headers
+            .get("x-xr-file")
+            .map(String::as_str)
+            .unwrap_or("");
+        return match files::upload(header, length, input) {
+            Ok(v) => http::json_reply(&mut stream, 200, &v, false),
+            Err(_) => http::json_reply(
+                &mut stream,
+                409,
+                &json!({"error":"Upload rejected or incomplete"}),
+                false,
+            ),
+        };
+    }
+    if request.read_body(&mut input, length).is_err() {
+        return http::json_reply(
+            &mut stream,
+            400,
+            &json!({"error":"Invalid request body"}),
+            false,
+        );
     }
     let body = match request.json() {
         Ok(v) => v,

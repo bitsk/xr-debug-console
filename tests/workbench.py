@@ -113,15 +113,42 @@ def exercise(binaries, broker):
         realms = api("synapse", {"op": "status"})[1]["realms"]
         assert len(realms) == 5 and all(entry["state"] is None for entry in realms)
         assert api("synapse", {"op": "request_gate"})[0] == 409
-        content = b"spatial workbench media"
+        content = b"spatial workbench media" * 65536
         item = {
             "action": "upload",
             "library": "media",
             "name": "capture.bin",
-            "data": base64.b64encode(content).decode(),
         }
-        assert api("files", item) == (200, {"bytes": len(content)})
-        assert api("files", item)[0] == 409
+
+        def upload(data):
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+            headers = {
+                "Authorization": "Bearer " + token,
+                "Content-Type": "application/octet-stream",
+                "X-XR-File": base64.b64encode(json.dumps(item).encode()).decode(),
+            }
+            try:
+                client.request("POST", "/api/files/upload", data, headers)
+                res = client.getresponse()
+                return res.status, json.load(res)
+            finally:
+                client.close()
+
+        # A disconnected upload must release its anonymous inode without publishing a partial file.
+        partial = dict(item, name="incomplete.bin")
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        client.putrequest("POST", "/api/files/upload")
+        client.putheader("Authorization", "Bearer " + token)
+        client.putheader(
+            "X-XR-File", base64.b64encode(json.dumps(partial).encode()).decode()
+        )
+        client.putheader("Content-Length", "8192")
+        client.endheaders()
+        client.send(b"partial")
+        client.close()
+        assert not (media / partial["name"]).exists()
+        assert upload(content) == (200, {"bytes": len(content)})
+        assert upload(b"replacement")[0] == 409
         assert api("files/download", item) == (200, content)
         (media / "link.bin").symlink_to(root / "outside")
         (root / "outside").write_text("outside")
@@ -138,6 +165,8 @@ def exercise(binaries, broker):
                     "terminal_default": "closed",
                     "production_replay_rejected": True,
                     "file_roundtrip_sha256": hashlib.sha256(content).hexdigest(),
+                    "stream_upload_and_download_bytes": len(content),
+                    "incomplete_upload_unpublished": True,
                     "file_collision_traversal_and_links_rejected": True,
                 }
             )

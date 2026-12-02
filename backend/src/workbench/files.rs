@@ -121,47 +121,51 @@ pub fn manage(req: &Value) -> io::Result<Value> {
             entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
             Ok(json!({"entries":entries}))
         }
-        Some("upload") => {
-            let name = label(req)?;
-            let raw = STANDARD
-                .decode(req["data"].as_str().ok_or_else(bad)?)
-                .map_err(|_| bad())?;
-            if raw.len() > 128 * 1024 {
-                return Err(bad());
-            }
-            // An anonymous inode becomes visible exactly once after the complete write.
-            let dot = CString::new(".").unwrap();
-            let fd = unsafe {
-                libc::openat(
-                    dir.as_raw_fd(),
-                    dot.as_ptr(),
-                    libc::O_TMPFILE | libc::O_WRONLY | libc::O_CLOEXEC,
-                    0o600,
-                )
-            };
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let mut f = unsafe { File::from_raw_fd(fd) };
-            f.write_all(&raw)?;
-            f.sync_data()?;
-            let src = CString::new(format!("/proc/self/fd/{}", f.as_raw_fd())).unwrap();
-            if unsafe {
-                libc::linkat(
-                    libc::AT_FDCWD,
-                    src.as_ptr(),
-                    dir.as_raw_fd(),
-                    name.as_ptr(),
-                    libc::AT_SYMLINK_FOLLOW,
-                )
-            } != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(json!({"bytes":raw.len()}))
-        }
         _ => Err(bad()),
     }
+}
+pub fn upload(header: &str, length: usize, source: impl Read) -> io::Result<Value> {
+    if header.len() > 2048 || length > 512 * 1024 * 1024 {
+        return Err(bad());
+    }
+    let meta: Value = serde_json::from_slice(&STANDARD.decode(header).map_err(|_| bad())?)?;
+    let dir = directory(&meta)?;
+    let name = label(&meta)?;
+    // An anonymous inode becomes visible exactly once after the complete write.
+    let dot = CString::new(".").unwrap();
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            dot.as_ptr(),
+            libc::O_TMPFILE | libc::O_WRONLY | libc::O_CLOEXEC,
+            0o600,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut f = unsafe { File::from_raw_fd(fd) };
+    if io::copy(&mut source.take(length as u64), &mut f)? != length as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "incomplete upload",
+        ));
+    }
+    f.sync_data()?;
+    let src = CString::new(format!("/proc/self/fd/{}", f.as_raw_fd())).unwrap();
+    if unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            src.as_ptr(),
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            libc::AT_SYMLINK_FOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(json!({"bytes":length}))
 }
 pub fn open_download(req: &Value) -> io::Result<File> {
     let dir = directory(req)?;

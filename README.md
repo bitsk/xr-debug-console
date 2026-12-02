@@ -8,7 +8,7 @@
 - **空间桌面**通过共享 `xr-component-ipc` 客户端执行启动、聚焦、关闭、布局、文本与会话剪贴板操作。WM 回执决定结果。可选的快照字段按需返回 A2XRUI 部件种类。提交增量来自 WM 的真实 SHM 计数。
 - **DSH**连接受管 `xros` profile 的 socket，流式展示步骤开始、工具名、调用 ID、执行状态和最终答复。可用工具由已安装的 Cordis profile 决定。工作台不读取提供商凭据。
 - **融合与运维**复用 Synapse 的五域握手、状态、冻结及唤醒请求。会话管理器返回可切换的已安装模式。页面按需读取两个切片的内存和累计 CPU 时间以及用户服务状态。独立虚拟回放的显式启动、800 Hz 输入、录制及关停流程见[隔离回放](docs/isolated-replay.md)。
-- **媒体与日志**默认提供用户的 Videos 和 XR 日志目录。服务器逐级打开本机目录并校验归属，拒绝符号链接及多硬链文件。下载流式发送。新上传文件最多 128 KiB，写完后原子发布并保留同名已有文件。
+- **媒体与日志**默认提供用户的 Videos 和 XR 日志目录。服务器逐级打开本机目录并校验归属，拒绝符号链接及多硬链文件。上传和下载均流式传输。单次上传最多 512 MiB，完整写入后原子发布，同名文件保留。
 
 **开发者终端**默认关闭。启用时，管理员需将操作员加入 `xr-debug-operator`，为系统侧 PTY worker 和用户侧工作台分别提供同一独立的 `xr-console-terminal` 凭据，并显式启动 `xr-debug-pty.socket`。在工作台用户服务的 override 中追加 `LoadCredential=terminal.token:xr-console-terminal`，将 ExecStart 设为 `xr-debug-server --workbench --enable-terminal`。页面要求再次输入终端凭据，签发 15 秒有效的一次性 WebSocket 票据。PTY 由单独的无特权 DynamicUser 单元拥有，使用私有网络、IPC、设备与临时目录，隐藏普通会话 HOME、用户总线和原始设备目录。断开即回收 PTY 和 worker 控制组。DSH 的服务沙箱屏蔽 PTY 端点和工作台凭据目录。
 

@@ -386,15 +386,12 @@ async function files(dest) {
         const upload = el('input', null, {
           type: 'file'
         });
-        row(view, upload, action('上传（最大 128 KiB）', async () => {
+        row(view, upload, action('上传文件', async () => {
           const file = upload.files[0];
-          if (!file || file.size > 131072) throw Error('请选择不超过 128 KiB 的文件');
-          let raw = '';
-          for (const byte of new Uint8Array(await file.arrayBuffer())) raw += String.fromCharCode(byte);
-          await api('upload', {
-            name: file.name,
-            data: btoa(raw)
-          });
+          if (!file || file.size > 512 * 1024 * 1024) throw Error('请选择不超过 512 MiB 的文件');
+          const meta = new TextEncoder().encode(JSON.stringify({library, directory, name: file.name}));
+          await call('/api/files/upload', null, {headers: {Authorization: 'Bearer ' + bearer,
+            'Content-Type': 'application/octet-stream', 'X-XR-File': btoa(String.fromCharCode(...meta))}, body: file});
           await browse(directory);
         }));
       } catch (e) {

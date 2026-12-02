@@ -5,13 +5,13 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 #[cfg(feature = "webrtc")]
-use std::time::Instant;
+use std::{io::BufReader, time::Instant};
 #[cfg(feature = "webrtc")]
 use tungstenite::{
     protocol::{Role, WebSocket, WebSocketConfig},
@@ -27,9 +27,15 @@ pub struct Request {
     pub version: String,
 }
 impl Request {
+    #[cfg(feature = "webrtc")]
     pub fn read(stream: &TcpStream) -> io::Result<Self> {
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         let mut r = BufReader::new(stream.try_clone()?);
+        let (mut request, length) = Self::read_headers(&mut r)?;
+        request.read_body(&mut r, length)?;
+        Ok(request)
+    }
+    pub fn read_headers(r: &mut impl BufRead) -> io::Result<(Self, usize)> {
         let mut lines = vec![];
         let mut total = 0;
         loop {
@@ -79,21 +85,29 @@ impl Request {
             .map(|s| s.parse::<usize>().map_err(io::Error::other))
             .transpose()?
             .unwrap_or(0);
-        if length > 220000 || (method != "POST" && length > 0) {
+        if method != "POST" && length > 0 {
             return Err(io::Error::other("body size"));
         }
-        let mut body = vec![0; length];
-        r.read_exact(&mut body)?;
         let path = target.split('?').next().unwrap().to_string();
-        Ok(Self {
-            method,
-            #[cfg(feature = "webrtc")]
-            target,
-            path,
-            version,
-            headers,
-            body,
-        })
+        Ok((
+            Self {
+                method,
+                #[cfg(feature = "webrtc")]
+                target,
+                path,
+                version,
+                headers,
+                body: Vec::new(),
+            },
+            length,
+        ))
+    }
+    pub fn read_body(&mut self, r: &mut impl Read, length: usize) -> io::Result<()> {
+        if length > 220000 {
+            return Err(io::Error::other("body size"));
+        }
+        self.body.resize(length, 0);
+        r.read_exact(&mut self.body)
     }
     pub fn json(&self) -> io::Result<Value> {
         let v = if self.body.is_empty() {
