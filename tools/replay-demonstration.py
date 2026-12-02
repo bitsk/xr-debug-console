@@ -189,6 +189,18 @@ wait(5)
 mark("liuxia", wm("SetAetherPreset", "liuxia"))
 wait(8)
 mark("porcelain", wm("CompanionSkin", {"skin": "porcelain_spirit"}))
+# Cold broker discovery can take several seconds on the board. Start the
+# native process while the compositor independently applies the scripted drag.
+wait(8.5)
+setting_panel = sp.Popen(
+    [
+        "xr-settings",
+        "--wm",
+        scene,
+        "--settings",
+        os.environ.get("XR_SETTINGS_SOCKET", str(d / "settings.sock")),
+    ]
+)
 wait(11.6)
 new = next(
     w["position_m"] for w in wm()["windows"] if w["surface_id"] == win["surface_id"]
@@ -202,23 +214,15 @@ for window in wm()["windows"]:
     if window["mapped"] and not window["minimized"]:
         minimize(window)
 wait(14)
-setting_panel = sp.Popen(
-    [
-        "xr-settings",
-        "--wm",
-        scene,
-        "--settings",
-        os.environ.get("XR_SETTINGS_SOCKET", str(d / "settings.sock")),
-    ]
-)
 wait(15.4)
+settings_surface = next(c for c in wm()["components"] if c["endpoint"] == "xr-settings")
 mark(
     "settings-mapped",
-    {
-        "running": setting_panel.poll() is None,
-        "attached": any(c.get("endpoint") == "xr-settings" for c in wm()["components"]),
-    },
+    {"running": setting_panel.poll() is None, "nodes": settings_surface["node_count"]},
 )
+assert (
+    settings_surface["node_count"] > 0
+), "native settings still waiting for its first scene"
 wait(16)
 try:
     mark("settings-convergence", settings("convergence", False))
