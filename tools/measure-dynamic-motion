@@ -41,4 +41,6 @@ sleep 0.3
 echo 0 > "$trace/tracing_on"
 cp "$state/timeline.json" "$output/capture.json"
 tail -c "+$((start + 1))" "$log" | gzip -1 > "$output/capture.direct.gz"
-gzip -1 < "$trace/trace" > "$output/capture.trace.gz"
+# tracefs reports a virtual size. Give gzip a stream after tracing stops.
+cat "$trace/trace" > "$output/capture.trace"
+gzip -1 "$output/capture.trace"
