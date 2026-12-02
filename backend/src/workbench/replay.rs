@@ -335,8 +335,11 @@ impl Driver {
 }
 fn serve() -> Result<()> {
     let dir = session()?;
-    let head = SeqPacket::connect(&dir.join("tracking.sock"))?;
-    let hands = SeqPacket::connect(&dir.join("input.sock"))?;
+    let head = wire::connect_private(&dir, "tracking.sock")?;
+    let hands = wire::connect_private(&dir, "input.sock")?;
+    if head.peer_pid()? != hands.peer_pid()? {
+        return Err(invalid("both replay streams must belong to one isolated renderer").into());
+    }
     let path = dir.join("control.sock");
     let control = SeqPacket::listen(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
@@ -352,7 +355,11 @@ fn serve() -> Result<()> {
             drv.missed += late / TICK_NS;
             next += (1 + late / TICK_NS) * TICK_NS;
             if pending.is_none() {
-                pending = control.accept()?.map(|s| (s, t));
+                if let Some(socket) = control.accept()? {
+                    if wire::identify_control(&socket).is_ok() {
+                        pending = Some((socket, t));
+                    }
+                }
             }
             if let Some((sock, opened)) = &pending {
                 if t - opened > 200_000_000 {
@@ -403,7 +410,7 @@ pub fn api(path: &str, body: &Value) -> io::Result<Value> {
         return Err(invalid("unknown replay operation"));
     }
     let dir = session()?;
-    let sock = SeqPacket::connect(&dir.join("control.sock")).map_err(io::Error::other)?;
+    let sock = wire::connect_private(&dir, "control.sock").map_err(io::Error::other)?;
     sock.send(
         &json!({"op":if matches!(op,"record"|"preview") {"status"}else{op},"args":body}),
         &[],
