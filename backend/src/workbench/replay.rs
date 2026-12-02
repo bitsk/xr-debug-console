@@ -232,7 +232,10 @@ impl Driver {
                 }
                 let (send, recv) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = send.send(load_trace(&path).map_err(|e| e.to_string()));
+                    let loaded = background_worker()
+                        .map_err(|e| e.to_string())
+                        .and_then(|()| load_trace(&path).map_err(|e| e.to_string()));
+                    let _ = send.send(loaded);
                 });
                 self.loading = Some(recv);
                 self.last_error = None;
@@ -344,7 +347,45 @@ impl Driver {
 }
 // Keep optical readback, encoding and large file I/O off the 800 Hz input loop.
 // This worker exists only while a request is in flight on this private session.
+fn background_worker() -> io::Result<()> {
+    // An input driver may be launched with FIFO policy and one pinned CPU.
+    // Set the calling thread only; the optical encoder inherits this context.
+    let priority = libc::sched_param { sched_priority: 0 };
+    if unsafe { libc::sched_setscheduler(0, libc::SCHED_OTHER, &priority) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let size = std::mem::size_of::<libc::cpu_set_t>();
+    let mut inherited: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    if unsafe { libc::sched_getaffinity(0, size, &mut inherited) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::CPU_COUNT(&inherited) } != 1 {
+        return Ok(());
+    }
+    let mut candidates: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    for cpu in 0..libc::CPU_SETSIZE as usize {
+        unsafe {
+            if !libc::CPU_ISSET(cpu, &inherited) {
+                libc::CPU_SET(cpu, &mut candidates);
+            }
+        }
+    }
+    // Linux intersects this mask with online CPUs and the worker's cpuset cgroup.
+    if unsafe { libc::sched_setaffinity(0, size, &candidates) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINVAL) {
+            return Err(error);
+        }
+        // The cgroup has only the input CPU. Normal priority still protects the driver.
+    }
+    Ok(())
+}
+
 fn capture_request(peer: SeqPacket, dir: PathBuf, preview: bool) {
+    if background_worker().is_err() {
+        let _ = peer.send_nowait(&json!({"error":"Unable to isolate optical worker scheduling"}));
+        return;
+    }
     let result = if preview {
         recording::preview_frame(&dir).map(|(meta, file)| (meta, Some(file)))
     } else {
@@ -484,5 +525,41 @@ pub fn cli(args: &[String]) -> Result<()> {
             Ok(())
         }
         _ => Err(invalid("use serve, request OP (JSON on stdin), or record").into()),
+    }
+}
+
+#[cfg(test)]
+mod scheduling_tests {
+    use super::*;
+    #[test]
+    fn optical_worker_leaves_the_pinned_input_cpu() {
+        std::thread::spawn(|| unsafe {
+            let size = std::mem::size_of::<libc::cpu_set_t>();
+            let mut initial: libc::cpu_set_t = std::mem::zeroed();
+            assert_eq!(libc::sched_getaffinity(0, size, &mut initial), 0);
+            let cpu = (0..libc::CPU_SETSIZE as usize)
+                .find(|i| libc::CPU_ISSET(*i, &initial))
+                .unwrap();
+            let mut one: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(cpu, &mut one);
+            assert_eq!(libc::sched_setaffinity(0, size, &one), 0);
+            assert_eq!(
+                libc::sched_setscheduler(
+                    0,
+                    libc::SCHED_BATCH,
+                    &libc::sched_param { sched_priority: 0 }
+                ),
+                0
+            );
+            background_worker().unwrap();
+            assert_eq!(libc::sched_getscheduler(0), libc::SCHED_OTHER);
+            let mut assigned: libc::cpu_set_t = std::mem::zeroed();
+            assert_eq!(libc::sched_getaffinity(0, size, &mut assigned), 0);
+            if libc::CPU_COUNT(&initial) > 1 {
+                assert!(!libc::CPU_ISSET(cpu, &assigned));
+            }
+        })
+        .join()
+        .unwrap();
     }
 }
