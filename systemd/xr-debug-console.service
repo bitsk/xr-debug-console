@@ -15,6 +15,7 @@ PrivateDevices=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
+ReadWritePaths=-%t/xr-monitor/capture -/run/mix-camera-preview
 ReadWritePaths=%E/xr-debug-console -%h/Videos -%h/.local/state/xr/logs
 InaccessiblePaths=-/var/lib/xr/calibration -/var/lib/xr-device-io -/run/xr-device-io -/mnt/vendor/persist
 RestrictAddressFamilies=AF_UNIX AF_INET
