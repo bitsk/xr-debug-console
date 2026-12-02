@@ -92,3 +92,16 @@ render boundaries, keeping CPU fence waits distinct from GPU execution.
 回环地址或本机主机名，同源检查按本次连接的 Host 与实际本地端点计算。
 视频代理使用回环连接；WebSocket 和视频请求不保存设备 IP。包安装不会
 自动启用或启动服务，设备集成需提供原有令牌并启用所需单元。
+
+### Dynamic head-turn measurement
+
+On a MIX running the isolated replay desktop, map two Pluma windows side by side,
+enable Direct frame timing and launch the private 800 Hz replay driver. Run
+`tools/measure-dynamic-motion USER RUNTIME_DIR DIRECT_LOG NEW_OUTPUT_DIR` on
+the headset for each physical display mode. The capture combines the monotonic
+playback origin with the DRM VBlank sequence and DPU flip-completion events.
+The four trajectories pivot both eyes about a point 0.10 m behind their centre.
+The 18° reading arc moves the eye centre 31.3 mm from neutral. A 180° turn
+has a longer chord. The runner rejects a busy replay driver or an existing
+motion trace. Keep raw logs private. The acceptance repository's
+`reduce-dynamic-motion.py` exports anonymous frame and scan-slot metrics.

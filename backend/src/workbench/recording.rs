@@ -413,7 +413,7 @@ fn arm(dir: &Path) -> Result<()> {
         .mode(0o600)
         .open(&tmp)?;
     let r = (|| -> Result<()> {
-        f.write_all(b"warp 0")?;
+        f.write_all(b"scan 0")?;
         fs::hard_link(&tmp, dir.join("request"))?;
         Ok(())
     })();

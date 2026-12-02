@@ -3,6 +3,8 @@
 from pathlib import Path
 import math, os, time, json, socket, subprocess as sp
 import argparse
+import tempfile
+from dynamic_motion import pose, RATE
 from concurrent.futures import ThreadPoolExecutor
 
 base = Path(os.environ["XDG_RUNTIME_DIR"])
@@ -153,7 +155,7 @@ assert win, "two actual GTK windows required"
 original = win["position_m"]
 axis = normalize(original)
 move = normalize([original[0] + 0.21, original[1] + 0.045, original[2]])
-button = normalize([0.122, -0.208, -0.986])
+button = normalize([0.112, -0.122, -0.856])
 seq = [
     controls(0),
     controls(7, direction=axis),
@@ -180,9 +182,40 @@ seq += [
     controls(27.5, direction=button),
     controls(28),
 ]
+# The private trace reader streams this file off the real-time input thread.
+# Cross the two windows and return to neutral before the grab begins.
+turn = [(0., 0.), (1., 0.), (3., 120.), (6., -60.), (7., 0.)]
+motion = []
+for (t0, a), (t1, b) in zip(turn, turn[1:]):
+    for step in range(round((t1-t0)*RATE)):
+        t = t0 + step/RATE
+        event = controls(t)
+        event["state"]["head"] = pose(a+(b-a)*(t-t0)/(t1-t0))["head"]
+        motion.append(event)
+seq = motion + seq[1:]
 if args.timeline:
-    args.timeline.write_text(json.dumps({"events": seq}, indent=2) + "\n")
-mark("motion-script", req("play", {"events": seq}))
+    args.timeline.write_text(json.dumps({"events": seq}, separators=(",", ":")) + "\n")
+trace = d / "motion.trace"
+with tempfile.NamedTemporaryFile(mode="w", dir=d) as stream:
+    for event in seq:
+        stream.write(json.dumps(event, separators=(",", ":")) + "\n")
+    stream.flush()
+    os.link(stream.name, trace)
+    try:
+        mark("motion-script", req("trace-play"))
+        for _ in range(100):
+            status = req("status")
+            if status["playing"]:
+                break
+            if status["trace_error"]:
+                raise RuntimeError(status["trace_error"])
+            time.sleep(.02)
+        else:
+            raise RuntimeError("turn trace did not start")
+    finally:
+        if os.path.samefile(stream.name, trace):
+            trace.unlink()
+start = time.monotonic()
 wait(3)
 mark("bird", wm("CompanionSkin", {"skin": "origami_sky_bird"}))
 wait(5)

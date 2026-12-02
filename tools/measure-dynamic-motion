@@ -1,0 +1,44 @@
+#!/bin/sh
+# Capture private MIX scan telemetry for an already running isolated two-Pluma desktop.
+set -eu
+if [ "$#" != 4 ]; then
+    echo "usage: measure-dynamic-motion USER RUNTIME_DIR DIRECT_LOG NEW_OUTPUT_DIR" >&2
+    exit 2
+fi
+user=$1
+runtime=$(realpath "$2")
+log=$(realpath "$3")
+output=$4
+tools=$(dirname "$(realpath "$0")")
+test "$(id -u)" = 0
+test "$(stat -c %u "$runtime")" = "$(id -u "$user")"
+test -S "$runtime/xr-debug-replay/scene.sock"
+test -S "$runtime/xr-debug-replay/control.sock"
+test -f "$log"
+umask 077
+mkdir "$output"
+output=$(realpath "$output")
+trace=$(mktemp -d /sys/kernel/tracing/instances/lumen-motion-XXXXXXXX)
+state=$(runuser -u "$user" -- mktemp -d "$runtime/xr-debug-replay/bench-XXXXXXXX")
+finish() {
+    echo 0 > "$trace/tracing_on"
+    echo 0 > "$trace/events/enable"
+    rmdir "$trace"
+    rm -f -- "$state/timeline.json"
+    rmdir "$state"
+}
+trap finish EXIT
+echo 0 > "$trace/tracing_on"
+echo mono > "$trace/trace_clock"
+echo 2048 > "$trace/buffer_size_kb"
+for event in drm/drm_vblank_event drm/drm_vblank_event_delivered dpu/dpu_crtc_complete_flip; do
+    echo 1 > "$trace/events/$event/enable"
+done
+start=$(stat -c %s "$log")
+echo 1 > "$trace/tracing_on"
+runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" python3 "$tools/dynamic_motion.py" "$state/timeline.json"
+sleep 0.3
+echo 0 > "$trace/tracing_on"
+cp "$state/timeline.json" "$output/capture.json"
+tail -c "+$((start + 1))" "$log" | gzip -1 > "$output/capture.direct.gz"
+gzip -1 < "$trace/trace" > "$output/capture.trace.gz"

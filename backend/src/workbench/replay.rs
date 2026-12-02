@@ -34,10 +34,10 @@ pub(super) fn now() -> u64 {
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
 }
-fn until(ns: u64) -> io::Result<()> {
+fn until(ns: u64, playing: bool) -> io::Result<()> {
     // On a mobile SoC a deep-idle wake can arrive just after this 1.25 ms
     // deadline. The explicitly started driver alone uses a short final spin.
-    let wake = ns.saturating_sub(200_000);
+    let wake = ns.saturating_sub(if playing { 550_000 } else { 200_000 });
     let when = libc::timespec {
         tv_sec: (wake / 1_000_000_000) as _,
         tv_nsec: (wake % 1_000_000_000) as _,
@@ -248,7 +248,7 @@ impl Driver {
         Ok(
             json!({"isolated":true,"sample_rate_target":wire::RATE,"sequence":self.seq,"elapsed_ns":t-self.start,
             "missed_ticks":self.missed,"backpressure_drops":self.dropped,"peak_wake_lateness_ns":self.peak_late_ns,
-            "recording":self.trace.is_some(),"playing":self.play.is_some(),"loading_trace":self.loading.is_some(),"trace_error":self.last_error}),
+            "recording":self.trace.is_some(),"playing":self.play.is_some(),"playback_start_ns":self.play.as_ref().map(|p|p.start),"loading_trace":self.loading.is_some(),"trace_error":self.last_error}),
         )
     }
     fn tick(&mut self, pose: &SeqPacket, hands: &SeqPacket, t: u64, dir: &Path) -> Result<()> {
@@ -420,7 +420,7 @@ fn serve() -> Result<()> {
         let mut pending = None;
         let mut capture: Option<std::thread::JoinHandle<()>> = None;
         while !drv.stop {
-            until(next)?;
+            until(next, drv.play.is_some())?;
             let t = now();
             let late = t.saturating_sub(next);
             drv.peak_late_ns = drv.peak_late_ns.max(late);
