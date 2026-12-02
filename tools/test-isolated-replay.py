@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Exercise the actual Rust CLI and session-private input transport on a local Unix host."""
+import argparse,json,os,socket,subprocess,threading,time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+def run(binary,root):
+    env={**os.environ,'XDG_RUNTIME_DIR':str(root)}
+    cli=[str(binary),'--debug-replay']
+    root.chmod(0o700)
+    # Production transport exists. Even with a live server listening the driver
+    # must reject this session and never connect to either production path.
+    production=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+    production.bind(str(root/'tracking.sock'));production.listen()
+    check=subprocess.run(cli+['serve'],env=env,capture_output=True,timeout=2)
+    assert check.returncode!=0
+    production.settimeout(.05)
+    try:production.accept();raise AssertionError('unexpected production connection')
+    except TimeoutError:pass
+    production.close()
+    session=root/'xr-debug-replay';session.mkdir(mode=0o700)
+    listeners=[];samples=[[],[]]
+    for i,name in enumerate(['tracking.sock','input.sock']):
+        server=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET);server.bind(str(session/name));server.listen();listeners.append(server)
+    daemon=subprocess.Popen(cli+['serve'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    def collect(server,rows):
+        with server.accept()[0] as client:
+            while packet:=client.recv(65536):
+                rows.append(json.loads(packet))
+    workers=[threading.Thread(target=collect,args=pair) for pair in zip(listeners,samples)]
+    for worker in workers:worker.start()
+    def req(op,value=None,success=True):
+        r=subprocess.run(cli+['request',op],input=json.dumps(value or {}),capture_output=True,text=True,env=env,timeout=2)
+        assert (r.returncode==0)==success,(op,r.stderr)
+        return json.loads(r.stdout) if success else None
+    try:
+        for _ in range(70):
+            if (session/'control.sock').is_socket():break
+            time.sleep(.01)
+        req('trace-start')
+        req('pose',{'head':{'position':[.1,.05,0]},'hands':[{}, {'grip':True,'direction':[0,0,-1]}]})
+        time.sleep(.62);req('pose',{'unexpected_field':123},False)
+        trace=req('trace-stop');assert trace['samples']>300,trace
+        req('trace-play');time.sleep(.24);stats=req('status');req('stop')
+        assert daemon.wait(timeout=3)==0
+    finally:
+        if daemon.poll() is None:daemon.terminate();daemon.wait()
+        for server in listeners:server.close()
+    for worker in workers:worker.join()
+    head,hand=samples
+    assert len(head)==len(hand) and len(head)>500
+    assert all(a['seq']==b['seq'] and a['mono_ns']==b['mono_ns'] for a,b in zip(head,hand))
+    assert all(a['seq']<b['seq'] and a['mono_ns']<b['mono_ns'] for a,b in zip(head,head[1:]))
+    assert any(abs(h['value']['position'][0]-.1)<1e-6 for h in head)
+    first=next(i for i,v in enumerate(hand) if v['value'][1]['grip'])
+    assert any(not x['value'][1]['grip'] and x['mono_ns']-hand[first]['mono_ns']>=480_000_000 for x in hand[first+1:])
+    assert all(set(x['value'][0])=={'origin','direction','trigger','grip','menu','stick'} for x in hand)
+    out={'production_accepted_connections':0,'head_samples':len(head),'hand_samples':len(hand),'observed_hz':(len(head)-1)*1e9/(head[-1]['mono_ns']-head[0]['mono_ns']),
+         'missed_deadlines':stats['missed_ticks'],'backpressure_drops':stats['backpressure_drops'],'trace_samples':trace['samples'],'stale_manual_grip_released':True}
+    print(json.dumps(out))
+if __name__=='__main__':
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('binary',type=Path);ap.add_argument('--scratch',required=True,type=Path);a=ap.parse_args()
+    with TemporaryDirectory(dir=a.scratch) as private:run(a.binary.resolve(),Path(private).resolve())
