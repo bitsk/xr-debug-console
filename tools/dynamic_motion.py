@@ -85,11 +85,11 @@ def prepare_large(directory, windows, scenario):
         raise ValueError(f"{scenario} requires {count} mapped {formats} DMA-BUF window(s)")
     if any(w["curved"] for w in windows):
         raise ValueError("full-field benchmark requires flat windows")
-    # Place the two inner edges slightly across the centre ray. Each source
-    # remains independently visible as the neck rotates through the seam.
+    # User-facing windows rotate inward when moved off axis. Overlap their
+    # projected inner edges through the complete binocular head sweep.
     targets = []
     for index, w in enumerate(windows):
-        offset = (index * 2 - 1) * .495 * w["size_m"][0] if count == 2 else 0.
+        offset = (index * 2 - 1) * .36 * w["size_m"][0] if count == 2 else 0.
         targets.append({"surface_id": w["surface_id"],
                         "window_server_generation": w["window_server_generation"],
                         "position_m": [offset, 0., -2.2]})

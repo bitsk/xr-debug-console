@@ -116,7 +116,7 @@ their layout, checks binocular field coverage, replays both hands and the
 head trajectory, and undoes the layout. Keep client content and refresh rate
 identical across the baseline and candidate. Use the instrumented WM on both.
 
-For cinema, start the isolated Direct owner with `--atw --openxr --debug-replay`
+For cinema, start the isolated Direct owner with `--atw --openxr-clients --debug-replay`
 in a dedicated `XDG_RUNTIME_DIR` named `xr-isolated-runtime`. Set
 `A081_QVR_TRACKING_SOCKET=$XDG_RUNTIME_DIR/xr-debug-replay/app-head.sock`
 before starting Direct and unset `A081_CONTROLLER_POSE_SOCKET`. Create its
