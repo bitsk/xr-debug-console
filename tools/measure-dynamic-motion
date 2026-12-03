@@ -1,8 +1,8 @@
 #!/bin/sh
 # Capture private MIX scan telemetry for an already running isolated two-Pluma desktop.
 set -eu
-if [ "$#" != 4 ]; then
-    echo "usage: measure-dynamic-motion USER RUNTIME_DIR DIRECT_LOG NEW_OUTPUT_DIR" >&2
+if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+    echo "usage: measure-dynamic-motion USER RUNTIME_DIR DIRECT_LOG NEW_OUTPUT_DIR [desktop|single-rgb|dual-rgb|android-nv12|cinema]" >&2
     exit 2
 fi
 user=$1
@@ -25,18 +25,27 @@ finish() {
     echo 0 > "$trace/events/enable"
     rmdir "$trace"
     rm -f -- "$state/timeline.json"
+    if [ -d "$state/eyes" ]; then mv "$state/eyes" "$output/eyes"; fi
     rmdir "$state"
 }
 trap finish EXIT
 echo 0 > "$trace/tracing_on"
 echo mono > "$trace/trace_clock"
-echo 2048 > "$trace/buffer_size_kb"
+echo 8192 > "$trace/buffer_size_kb"
 for event in drm/drm_vblank_event drm/drm_vblank_event_delivered dpu/dpu_crtc_complete_flip; do
     echo 1 > "$trace/events/$event/enable"
 done
 start=$(stat -c %s "$log")
 echo 1 > "$trace/tracing_on"
-runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" python3 "$tools/dynamic_motion.py" "$state/timeline.json"
+scene=${5:-desktop}
+set -- --scene "$scene"
+case "$scene" in
+    single-rgb|dual-rgb|android-nv12)
+        fov=$(awk '/^DIRECT_CAPS / {for(i=1;i<=NF;i++) if($i ~ /^eye_fov=/) v=substr($i,9)} END {print v}' "$log")
+        set -- "$@" --fov "${fov%x*}" "${fov#*x}"
+        ;;
+esac
+runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" python3 "$tools/dynamic_motion.py" "$state/timeline.json" "$@"
 sleep 0.3
 echo 0 > "$trace/tracing_on"
 cp "$state/timeline.json" "$output/capture.json"

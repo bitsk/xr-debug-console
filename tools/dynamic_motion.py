@@ -40,11 +40,15 @@ def request(op, payload=None):
         input=json.dumps(payload or {}).encode(), timeout=3))
 
 
-def trajectory():
+def trajectory(scenes=SCENES, centre=(0., 0., 0.)):
     rows, spans = [], {}
     def append(angle):
-        rows.append({"time_us": len(rows) * (1000000 // RATE), "state": pose(angle)})
-    for name, (points, speeds) in SCENES.items():
+        sample = pose(angle)
+        for point in [sample["head"]["position"], *(h["origin"] for h in sample["hands"])]:
+            for i in range(3):
+                point[i] += centre[i]
+        rows.append({"time_us": len(rows) * (1000000 // RATE), "state": sample})
+    for name, (points, speeds) in scenes.items():
         for _ in range(RATE):
             append(points[0])
         start = len(rows)
@@ -62,17 +66,125 @@ def trajectory():
     return rows, spans
 
 
-def run(output):
+def shell(directory, kind="GetSnapshot", payload=None):
+    cmd = ["xr-shellctl", "--socket", directory / "scene.sock", "--request", kind]
+    if payload is not None:
+        cmd += ["--payload", json.dumps(payload)]
+    return json.loads(subprocess.check_output(cmd, timeout=5))["payload"]
+
+
+def visible(directory):
+    return [w for w in shell(directory)["windows"] if w["mapped"] and not w["minimized"]]
+
+
+def prepare_large(directory, windows, scenario):
+    count = 2 if scenario == "dual-rgb" else 1
+    formats = ("NV12",) if scenario == "android-nv12" else ("XR24", "AR24", "XB24", "AB24")
+    allowed = {int.from_bytes(f.encode(), "little") for f in formats}
+    if len(windows) != count or any(w.get("dmabuf_fourcc") not in allowed for w in windows):
+        raise ValueError(f"{scenario} requires {count} mapped {formats} DMA-BUF window(s)")
+    if any(w["curved"] for w in windows):
+        raise ValueError("full-field benchmark requires flat windows")
+    # Place the two inner edges slightly across the centre ray. Each source
+    # remains independently visible as the neck rotates through the seam.
+    targets = []
+    for index, w in enumerate(windows):
+        offset = (index * 2 - 1) * .495 * w["size_m"][0] if count == 2 else 0.
+        targets.append({"surface_id": w["surface_id"],
+                        "window_server_generation": w["window_server_generation"],
+                        "position_m": [offset, 0., -2.2]})
+    shell(directory, "WindowIntent", {"intent": "layout", "windows": targets})
+
+
+def full_field(directory, windows, rows, fov):
+    # Intersect a binocular grid with the same flat frames exported by the WM.
+    ids = {f"window:{w['window_server_generation']}:{w['surface_id']}" for w in windows}
+    surfaces = []
+    offset = 0
+    while True:
+        page = shell(directory, "GetLayout", {"offset": offset})
+        surfaces.extend(s for s in page["items"] if s["id"] in ids)
+        offset += len(page["items"])
+        if offset >= page["total"]:
+            break
+    if len(surfaces) != len(windows):
+        raise ValueError("large-window geometry is missing from the desktop")
+    tx, ty = [math.tan(math.radians(v) / 2) for v in fov]
+    def dot(a, b):
+        return sum(x*y for x, y in zip(a, b))
+    minimum_cover, minimum_share = 1., 1.
+    # Check both yaw extrema and the seam at zero head rotation.
+    samples = {row["state"]["head"]["angles"][0]: row["state"]["head"] for row in rows}
+    for head in [samples[min(samples)], samples[0], samples[max(samples)]]:
+        yaw = math.radians(head["angles"][0])
+        c, s = math.cos(yaw), math.sin(yaw)
+        for side in (-.032, .032):
+            x, y, z = head["position"]
+            origin = [x + c*side, y, z - s*side]
+            counts = [0] * len(surfaces)
+            for iy in range(17):
+                for ix in range(17):
+                    u, v = tx*(ix/8-1), ty*(iy/8-1)
+                    ray = [c*u-s, v, -s*u-c]
+                    best = None
+                    for index, plane in enumerate(surfaces):
+                        rel = [a-b for a,b in zip(plane["position_m"], origin)]
+                        denom = dot(ray, plane["normal"])
+                        if abs(denom) < 1e-8:
+                            continue
+                        t = dot(rel, plane["normal"]) / denom
+                        hit = [t*a-b for a,b in zip(ray, rel)]
+                        if t > 0 and all(abs(dot(hit, plane[axis])) < width/2 for axis,width in
+                                         zip(("right","down"), plane["size_m"])):
+                            if best is None or t < best[0]:
+                                best = (t,index)
+                    if best is not None:
+                        counts[best[1]] += 1
+            minimum_cover = min(minimum_cover, sum(counts)/289)
+            minimum_share = min(minimum_share, min(counts)/289)
+    if minimum_cover < .98 or minimum_share < .15:
+        raise ValueError(f"insufficient full-field coverage {minimum_cover:.3f}, minimum window share {minimum_share:.3f}")
+    return dict(grid=[17,17], horizontal_vertical_fov=fov, minimum_covered_fraction=minimum_cover,
+                minimum_visible_window_fraction=minimum_share)
+
+
+def run(output, scenario, fov):
     directory = Path(os.environ["XDG_RUNTIME_DIR"]) / "xr-debug-replay"
-    scene = json.loads(subprocess.check_output(
-        ["xr-shellctl", "--socket", directory / "scene.sock"]))["payload"]
-    windows = [w for w in scene["windows"] if w["mapped"] and not w["minimized"]]
-    if len(windows) != 2 or any(w["app_id"] != "pluma" for w in windows):
-        raise ValueError("two mapped Pluma windows required")
+    windows = visible(directory)
     status = request("status")
     if not status["isolated"] or status["playing"] or status["recording"] or status["loading_trace"]:
         raise ValueError("private replay driver must be idle")
-    rows, spans = trajectory()
+    if scenario == "cinema":
+        from immersive_motion import run_cinema
+        return run_cinema(output, directory)
+    if scenario == "desktop":
+        if len(windows) != 2 or any(w["app_id"] != "pluma" for w in windows):
+            raise ValueError("two mapped Pluma windows required")
+        return capture(output, directory, windows, scenario, *trajectory())
+    if not fov or not all(0 < a < 180 for a in fov):
+        raise ValueError("large-window capture requires the Direct device FOV")
+    request("pose", pose(0))
+    time.sleep(.25)
+    prepare_large(directory, windows, scenario)
+    try:
+        time.sleep(1)
+        windows = visible(directory)
+        centre = [sum(w["position_m"][i] for w in windows) / len(windows) for i in range(3)]
+        if len(windows) == 2:
+            centre[0] = 0.  # Both inner edges are positioned about the centre ray.
+        centre[2] += .18 * min(min(w["size_m"]) for w in windows)
+        scenes = {scenario: ([0] + [-8, 8] * 24 + [0], [60] * 49)}
+        rows, spans = trajectory(scenes, centre)
+        field = full_field(directory, windows, rows, fov)
+        capture(output, directory, windows, scenario, rows, spans)
+        result = json.loads(output.read_bytes())
+        result["window_coverage"] = field
+        output.write_text(json.dumps(result, indent=2))
+    finally:
+        shell(directory, "WindowIntent", {"intent": "undo"})
+
+
+def capture(output, directory, windows, scenario, rows, spans):
     # The replay API reserves one trace filename. Never replace a user's recording.
     path = directory / "motion.trace"
     with tempfile.NamedTemporaryFile(mode="w", dir=directory) as tmp:
@@ -102,8 +214,10 @@ def run(output):
                 actual_sequence_delta=end["sequence"]-state["sequence"],
                 missed_ticks_delta=end["missed_ticks"]-state["missed_ticks"],
                 backpressure_delta=end["backpressure_drops"]-state["backpressure_drops"],
-                window_poses=[w["position_m"] for w in windows],
-                endpoints=sorted(c["endpoint"] for c in scene["components"]
+                scenario=scenario, window_poses=[w["position_m"] for w in windows],
+                window_sizes=[w["size_m"] for w in windows],
+                fourcc=[w.get("dmabuf_fourcc") for w in windows],
+                endpoints=sorted(c["endpoint"] for c in shell(directory)["components"]
                                  if c["endpoint"] in ("dock", "system_ui"))), indent=2))
         finally:
             if os.path.samefile(tmp.name, path):
@@ -114,4 +228,7 @@ def run(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    run(parser.parse_args().output)
+    parser.add_argument("--scene", choices=("desktop","single-rgb","dual-rgb","android-nv12","cinema"), default="desktop")
+    parser.add_argument("--fov", nargs=2, type=float)
+    args = parser.parse_args()
+    run(args.output, args.scene, args.fov)

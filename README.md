@@ -108,3 +108,21 @@ The 18° reading arc moves the eye centre 31.3 mm from neutral. A 180° turn
 has a longer chord. The runner rejects a busy replay driver or an existing
 motion trace. Keep raw logs private. The acceptance repository's
 `reduce-dynamic-motion.py` exports anonymous frame and scan-slot metrics.
+
+The optional fifth argument selects `single-rgb`, `dual-rgb`, `android-nv12`
+or `cinema`. For a window run, start the matching number of flat DMA-BUF
+clients on the private Wayland display. The runner checks their FourCC, sets
+their layout, checks binocular field coverage, replays both hands and the
+head trajectory, and undoes the layout. Keep client content and refresh rate
+identical across the baseline and candidate. Use the instrumented WM on both.
+
+For cinema, start the isolated Direct owner with `--atw --openxr --debug-replay`
+in a dedicated `XDG_RUNTIME_DIR` named `xr-isolated-runtime`. Set
+`A081_QVR_TRACKING_SOCKET=$XDG_RUNTIME_DIR/xr-debug-replay/app-head.sock`
+before starting Direct and unset `A081_CONTROLLER_POSE_SOCKET`. Create its
+private `xr-debug-replay/capture` directory and set `VULTRA_ATW_CAPTURE_DIR`
+to that directory. Start the private replay driver and Dock. The runner launches
+the flat demo, toggles the system menu twice, selects Exit with the virtual ray
+and waits for the Dock. Keep the captured stereo attachments in the private
+output directory. The reducer checks one projection draw per eye throughout
+the cinema motion segment.
