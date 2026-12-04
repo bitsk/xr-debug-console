@@ -4,3 +4,4 @@ tools/trace-profiles/steamvr-linuxarm64-late-warp.json usr/share/xr-debug/trace-
 tools/measure-wearer-entry-stress usr/lib/xr/debug/performance/
 tools/measure-dynamic-motion usr/lib/xr/debug/performance/
 tools/dynamic_motion.py usr/lib/xr/debug/performance/
+tools/msm_preemption.py usr/lib/xr/debug/performance/

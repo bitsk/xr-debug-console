@@ -10,6 +10,7 @@ import pwd
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -34,7 +35,7 @@ def cognitive():
             max(sum(x * y for x, y in zip(row, doc)) for doc in vectors)
 
 
-def gpu():
+def gpu(long_draw=False, size=None, count=None):
     egl = c.CDLL("libEGL.so.1")
     gl = c.CDLL("libGLESv2.so.2")
     ptr, integer = c.c_void_p, c.c_int
@@ -47,9 +48,9 @@ def gpu():
     display = call("eglGetPlatformDisplay", ptr, [c.c_uint, ptr, ptr], 0x31DD, None, None)
     if not call("eglInitialize", integer, [ptr, ptr, ptr], display, None, None):
         raise RuntimeError("surfaceless EGL unavailable")
-    config, count = ptr(), integer()
+    config, configs = ptr(), integer()
     attrs = (integer * 7)(0x3033, 1, 0x3040, 4, 0x3024, 8, 0x3038)
-    if not call("eglChooseConfig", integer, [ptr, ptr, ptr, integer, ptr], display, attrs, c.byref(config), 1, c.byref(count)) or not count.value:
+    if not call("eglChooseConfig", integer, [ptr, ptr, ptr, integer, ptr], display, attrs, c.byref(config), 1, c.byref(configs)) or not configs.value:
         raise RuntimeError("no ES2 pbuffer configuration")
     surface = call("eglCreatePbufferSurface", ptr, [ptr, ptr, ptr], display, config,
                    (integer * 5)(0x3057, 2048, 0x3056, 2048, 0x3038))
@@ -60,6 +61,9 @@ def gpu():
     renderer = gl.glGetString(0x1F01)
     if not renderer or any(x in renderer.lower() for x in (b"llvmpipe", b"softpipe", b"swrast")):
         raise RuntimeError("hardware raster GPU required")
+    if long_draw:
+        run_long_draw(egl, gl, renderer.decode(), size, count)
+        return
     pixel = (c.c_ubyte * 4)()
     step = 0
     while True:
@@ -67,6 +71,106 @@ def gpu():
         gl.glClear(0x4000)
         gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, pixel)
         step += 1
+
+
+def run_long_draw(egl, gl, renderer, size, count):
+    """Measure one triangle per GPU submission. Keep its geometry fixed after warmup."""
+    extensions = gl.glGetString(0x1F03).split()
+    if b"GL_EXT_disjoint_timer_query" not in extensions:
+        raise RuntimeError("GL_EXT_disjoint_timer_query is required for single-draw timing")
+    egl.eglGetProcAddress.argtypes = [c.c_char_p]
+    egl.eglGetProcAddress.restype = c.c_void_p
+
+    def proc(name, *argtypes):
+        address = egl.eglGetProcAddress(name.encode())
+        if not address:
+            raise RuntimeError("missing " + name)
+        return c.CFUNCTYPE(None, *argtypes)(address)
+
+    def check_gl():
+        error = gl.glGetError()
+        if error:
+            raise RuntimeError(f"GL error 0x{error:x} during timed draw")
+
+    u32, u64 = c.c_uint, c.c_uint64
+    gen = proc("glGenQueriesEXT", c.c_int, c.POINTER(u32))
+    begin = proc("glBeginQueryEXT", u32, u32)
+    end = proc("glEndQueryEXT", u32)
+    result = proc("glGetQueryObjectui64vEXT", u32, u32, c.POINTER(u64))
+    query = u32()
+    gen(1, c.byref(query))
+    program = gl.glCreateProgram()
+    sources = [(0x8B31, b"attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}"),
+               (0x8B30, b"""precision highp float;
+uniform float phase;
+void main() {
+    vec2 p=gl_FragCoord.xy*.002+phase;
+    for(int i=0;i<128;i++) p=fract(sin(p.xy*vec2(4.3,3.9)+p.yx)*vec2(13.15,12.91));
+    gl_FragColor=vec4(p,fract(p.x+p.y),1.);
+}""")]
+    ok = c.c_int()
+    for stage, source in sources:
+        shader = gl.glCreateShader(stage)
+        gl.glShaderSource(shader, 1, c.byref(c.c_char_p(source)), None)
+        gl.glCompileShader(shader)
+        gl.glGetShaderiv(shader, 0x8B81, c.byref(ok))
+        if not ok.value:
+            raise RuntimeError("could not compile long-draw shader")
+        gl.glAttachShader(program, shader)
+    gl.glBindAttribLocation(program, 0, b"p")
+    gl.glLinkProgram(program)
+    gl.glGetProgramiv(program, 0x8B82, c.byref(ok))
+    if not ok.value:
+        raise RuntimeError("could not link long-draw shader")
+    gl.glUseProgram(program)
+    triangle = (c.c_float * 6)(-1, -1, 3, -1, -1, 3)
+    gl.glVertexAttribPointer(0, 2, 0x1406, 0, 0, c.cast(triangle, c.c_void_p))
+    gl.glEnableVertexAttribArray(0)
+    phase = gl.glGetUniformLocation(program, b"phase")
+    check_gl()
+    disjoint = c.c_int()
+    gl.glGetIntegerv(0x8FBB, c.byref(disjoint))
+    step = 0
+
+    def draw(side):
+        nonlocal step
+        step += 1
+        gl.glViewport(0, 0, side, side)
+        gl.glUniform1f(phase, c.c_float((step % 32) / 32))
+        before = time.monotonic_ns()
+        begin(0x88BF, query)
+        gl.glDrawArrays(4, 0, 3)
+        end(0x88BF)
+        gl.glFinish()
+        after = time.monotonic_ns()
+        ns = u64()
+        result(query, 0x8866, c.byref(ns))
+        gl.glGetIntegerv(0x8FBB, c.byref(disjoint))
+        check_gl()
+        if disjoint.value or ns.value == 0:
+            raise RuntimeError("invalid/disjoint GPU elapsed query")
+        return {"start_ns": before, "finish_ns": after, "gpu_ns": ns.value}
+
+    if size is None:
+        size = 256
+        for _ in range(12):
+            draw(size)  # Exclude pipeline warmup after a viewport change.
+            median = statistics.median(draw(size)["gpu_ns"] for _ in range(7))
+            print("GPU_CALIBRATION", json.dumps(dict(size=size, gpu_ns=median)), flush=True)
+            if 15_000_000 <= median <= 30_000_000:
+                break
+            size = max(8, min(2048, round(size * math.sqrt(22_000_000 / median))))
+        else:
+            raise RuntimeError("could not calibrate a 15-30 ms GPU draw")
+    elif not 8 <= size <= 2048:
+        raise ValueError("viewport must fit the 2048-pixel pbuffer")
+    draw(size)  # Complete driver thread and shader initialization before identifying submitters.
+    tids = sorted(int(p.name) for p in Path("/proc/self/task").iterdir())
+    print("GPU_LONG_READY", json.dumps(dict(size=size, renderer=renderer, pid=os.getpid(), tids=tids)), flush=True)
+    emitted = 0
+    while count is None or emitted < count:
+        print("GPU_LONG", json.dumps(draw(size)), flush=True)
+        emitted += 1
 
 
 def run(args):
@@ -85,14 +189,16 @@ def run(args):
     history = []
     user = ["runuser", "-u", args.user, "--", "env", f"XDG_RUNTIME_DIR=/run/user/{account.pw_uid}"]
 
-    def start(kind, i):
+    def start(kind, i, worker_args=(), log_path=None):
         cog = kind == "cognitive"
         ctl = user + ["systemctl", "--user"] if cog else ["systemctl"]
         cmd = user + ["systemd-run", "--user", "--slice=xr-cognitive.slice"] if cog else [
             "systemd-run", "--slice=xr-apps.slice", "-p", f"User={args.user}"]
         unit = f"{prefix}-{kind}{i}.service"
+        if log_path is not None:
+            cmd += ["-p", f"StandardOutput=append:{log_path}"]
         subprocess.run(cmd + ["--quiet", "--collect", "--unit", unit, "-p", "RuntimeMaxSec=480",
-                              "--", sys.executable, str(Path(__file__).resolve()), kind], check=True)
+                              "--", sys.executable, str(Path(__file__).resolve()), kind, *worker_args], check=True)
         units.append((ctl, unit))
 
     def usage():
@@ -103,12 +209,18 @@ def run(args):
             values[unit.removeprefix(prefix + "-")] = int(ns)
         return values
 
+    gpu_log = None
     try:
         for i in range(os.cpu_count() or 1):
             start("raster", i)
         for i in range(4):
             start("cognitive", i)
-        start("gpu", 0)
+        if args.gpu_draw_size is None:
+            start("gpu", 0)
+        else:
+            with tempfile.NamedTemporaryFile(dir=args.output.parent, delete=False) as f:
+                gpu_log = Path(f.name)
+            start("gpu-long", 0, ["--size", str(args.gpu_draw_size)], gpu_log)
         for _ in range(210):
             history.append({k: int(p.read_text()) / 1000 for k, p in sensors.items()})
             if len(history) >= 60:
@@ -123,8 +235,11 @@ def run(args):
             raise RuntimeError("GPU thermal admission failed")
         before = usage()
         start_ns = time.monotonic_ns()
+        environment = os.environ.copy()
+        if gpu_log is not None:
+            environment["XR_MEASURE_GPU_SUBMITS"] = "1"
         subprocess.run([Path(__file__).with_name("measure-dynamic-motion"), args.user,
-                        runtime, args.direct_log, args.output, "WearerEntryStress"], check=True)
+                        runtime, args.direct_log, args.output, "WearerEntryStress"], check=True, env=environment)
         elapsed = time.monotonic_ns() - start_ns
         after = usage()
         usage_ns = {unit: after[unit] - ns for unit, ns in before.items()}
@@ -136,11 +251,24 @@ def run(args):
     finally:
         for ctl, unit in reversed(units):
             subprocess.run(ctl + ["stop", unit], check=False, stderr=subprocess.DEVNULL)
+        if gpu_log is not None:
+            if args.output.is_dir():
+                gpu_log.replace(args.output / "gpu-long.log")
+            else:
+                gpu_log.unlink()
 
 
 if __name__ == "__main__":
     workers = {"raster": raster, "cognitive": cognitive, "gpu": gpu}
-    if len(sys.argv) == 2 and sys.argv[1] in workers:
+    if sys.argv[1:2] == ["gpu-long"]:
+        parser = argparse.ArgumentParser(description="Time one hardware draw per submission")
+        parser.add_argument("--size", type=int, help="repeat another arm's calibrated viewport")
+        parser.add_argument("--count", type=int, help="stop after this many timed draws")
+        options = parser.parse_args(sys.argv[2:])
+        if options.count is not None and options.count <= 0:
+            parser.error("--count must be positive")
+        gpu(True, options.size, options.count)
+    elif len(sys.argv) == 2 and sys.argv[1] in workers:
         workers[sys.argv[1]]()
     else:
         parser = argparse.ArgumentParser(description=__doc__)
@@ -148,5 +276,6 @@ if __name__ == "__main__":
         parser.add_argument("runtime", type=Path)
         parser.add_argument("direct_log", type=Path)
         parser.add_argument("output", type=Path)
+        parser.add_argument("--gpu-draw-size", type=int, help="use a calibrated single draw on the background GPU")
         parser.add_argument("--thermal-range", type=float, nargs=2, metavar=("MIN_C", "MAX_C"))
         run(parser.parse_args())

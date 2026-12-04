@@ -35,6 +35,11 @@ echo 8192 > "$trace/buffer_size_kb"
 for event in drm/drm_vblank_event drm/drm_vblank_event_delivered dpu/dpu_crtc_complete_flip; do
     echo 1 > "$trace/events/$event/enable"
 done
+if [ "${XR_MEASURE_GPU_SUBMITS:-0}" = 1 ]; then
+    for event in msm_gpu_submit msm_gpu_submit_flush msm_gpu_submit_retired msm_gpu_preemption_trigger msm_gpu_preemption_irq; do
+        echo 1 > "$trace/events/drm_msm_gpu/$event/enable"
+    done
+fi
 start=$(stat -c %s "$log")
 echo 1 > "$trace/tracing_on"
 scene=${5:-desktop}
@@ -49,7 +54,7 @@ runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" python3 "$tools/dynamic_mot
 sleep 0.3
 echo 0 > "$trace/tracing_on"
 cp "$state/timeline.json" "$output/capture.json"
-if [ "$scene" = WearerEntryStress ]; then
+if [ "$scene" = WearerEntryStress ] || [ "${XR_MEASURE_GPU_SUBMITS:-0}" = 1 ]; then
     python3 - "$runtime/xr-debug-replay/scene.sock" "$output/capture.json" <<'IDENTITY'
 import hashlib
 import json
@@ -68,6 +73,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
 capture = Path(sys.argv[2])
 data = json.loads(capture.read_bytes())
 data["renderer_sha256"] = digest
+data["renderer_tids"] = sorted(int(p.name) for p in Path(f"/proc/{pid}/task").iterdir())
 capture.write_text(json.dumps(data, indent=2))
 IDENTITY
 fi

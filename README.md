@@ -134,6 +134,17 @@ the incremental surface cost, including blending. Both timestamp intervals
 enclose entire render passes on tile-based hardware. This extra pass changes
 the measured workload, so keep it disabled on both scored arms.
 
+For MSM scheduling measurements, run `measure-wearer-entry-stress gpu-long --count 16`
+on the board to calibrate one hardware draw to 15–30 ms. Reuse the
+`GPU_LONG_READY` viewport with `--gpu-draw-size N` in both arms. The worker
+synchronizes every draw and records its disjoint-checked GLES timer query.
+For an externally managed pressure rig, run `gpu-long --size N` in the apps
+slice, save stdout, and set `XR_MEASURE_GPU_SUBMITS=1` on the trace collector.
+Run `msm_preemption.py CAPTURE WORKER_LOG` on the private capture to obtain
+the actual draw-time distribution, submitting rings, scan queue delays, and
+preemption triggers and IRQs. The GPU records elapsed time within a submitted
+command buffer. The host separately measures its submit-to-fence interval.
+
 The optional fifth argument selects `single-rgb`, `dual-rgb`, `android-nv12`
 or `cinema`. For a window run, start the matching number of flat DMA-BUF
 clients on the private Wayland display. The runner checks their FourCC, sets

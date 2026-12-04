@@ -1,3 +1,9 @@
+xr-debug-console (0.1.20) unstable; urgency=medium
+
+  * Measure a single background GPU draw and trace its effect on Direct scanout.
+
+ -- bits <bigbits@hackx.cc>  Fri, 04 Dec 2026 11:48:49 +0800
+
 xr-debug-console (0.1.19) unstable; urgency=medium
 
   * Measure the isolated three-window 6DoF entry workload under pressure.
