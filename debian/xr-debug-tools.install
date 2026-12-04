@@ -1,3 +1,6 @@
 debian/native-stage/usr/lib/*/xr/debug/tools/* usr/lib/aarch64-linux-gnu/xr/debug/tools/
 tools/xr-perf-capture usr/bin/
 tools/trace-profiles/steamvr-linuxarm64-late-warp.json usr/share/xr-debug/trace-profiles/
+tools/measure-wearer-entry-stress usr/lib/xr/debug/performance/
+tools/measure-dynamic-motion usr/lib/xr/debug/performance/
+tools/dynamic_motion.py usr/lib/xr/debug/performance/

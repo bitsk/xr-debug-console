@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the 800 Hz neck-pivot benchmark inside an already isolated replay desktop."""
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -148,12 +149,67 @@ def full_field(directory, windows, rows, fov):
                 minimum_visible_window_fraction=minimum_share)
 
 
+def wearer_entry(output, directory, windows):
+    request("pose", pose(0))
+    time.sleep(.4)
+    if len(windows) != 3:
+        raise ValueError("WearerEntryStress requires three mapped windows")
+    targets = []
+    for window, x, z in zip(sorted(windows, key=lambda w: w["surface_id"]),
+                            (-.67, 0., .67), (-1.42, -1.54, -1.42)):
+        targets.append(dict(surface_id=window["surface_id"],
+                            window_server_generation=window["window_server_generation"],
+                            position_m=[x, 0., z]))
+    shell(directory, "WindowIntent", {"intent": "layout", "windows": targets})
+    try:
+        time.sleep(1)
+        windows = visible(directory)
+        rows, spans = trajectory({"WearerEntryStress": ([100, -50, 100, -50, 100], [150] * 4)})
+        for row in rows:
+            sample = row["state"]
+            # Translate the neck pivot independently of the rotational neck arc.
+            phase = (100 - sample["head"]["angles"][0]) / 150
+            shift = .04 * (1 - math.cos(math.pi * phase)) / 2
+            for point in [sample["head"]["position"], *(h["origin"] for h in sample["hands"])]:
+                point[0] += shift
+        layout = []
+        while True:
+            page = shell(directory, "GetLayout", {"offset": len(layout)})
+            layout.extend(page["items"])
+            if len(layout) >= page["total"]:
+                break
+            if not page["items"]:
+                raise RuntimeError("truncated isolated layout")
+        normals = [item["normal"] for item in layout if item["id"].startswith("window:")]
+        controls = {kind: sum(item["id"].startswith(kind + ":") for item in layout)
+                    for kind in ("grab", "orb", "close", "minimize", "curve")}
+        if len(normals) != 3 or len({round(normal[0], 2) for normal in normals}) != 3:
+            raise ValueError("three independently angled windows required")
+        if controls["grab"] != 3 or controls["orb"] != 3 or not all(controls.values()):
+            raise ValueError("window controls missing from isolated scene")
+        curves = sorted({round(item["curve_radius_m"], 4) for item in layout
+                         if "dock" in item["id"].lower() and item["curve_radius_m"] > 0})
+        if not curves:
+            raise ValueError("curved Dock missing from isolated scene")
+        capture(output, directory, windows, "WearerEntryStress", rows, spans)
+        result = json.loads(output.read_bytes())
+        result["entry_geometry"] = dict(window_normals=normals, controls=controls,
+                                        dock_curve_radii_m=curves, translation_m=.04,
+                                        yaw_speed_deg_s=150)
+        output.write_text(json.dumps(result, indent=2))
+
+    finally:
+        shell(directory, "WindowIntent", {"intent": "undo"})
+
+
 def run(output, scenario, fov):
     directory = Path(os.environ["XDG_RUNTIME_DIR"]) / "xr-debug-replay"
     windows = visible(directory)
     status = request("status")
     if not status["isolated"] or status["playing"] or status["recording"] or status["loading_trace"]:
         raise ValueError("private replay driver must be idle")
+    if scenario == "WearerEntryStress":
+        return wearer_entry(output, directory, windows)
     if scenario == "cinema":
         from immersive_motion import run_cinema
         return run_cinema(output, directory)
@@ -207,8 +263,13 @@ def capture(output, directory, windows, scenario, rows, spans):
             end = request("status")
             if end["playing"] or end["trace_error"]:
                 raise RuntimeError("playback did not complete")
+            # End forced native rendering before synchronous control-plane
+            # queries. The private original still identifies the measured trace.
+            if os.path.samefile(tmp.name, path):
+                path.unlink()
             output.write_text(json.dumps(dict(
                 onset_bounds_ns=[onset, onset], segments_seconds=spans,
+                trace_sha256=hashlib.sha256(Path(tmp.name).read_bytes()).hexdigest(),
                 samples=len(rows), replay_target_hz=RATE, neck_radius_m=RADIUS, synthetic_controllers=2,
                 measured_interval_ns=end["elapsed_ns"]-state["elapsed_ns"],
                 actual_sequence_delta=end["sequence"]-state["sequence"],
@@ -220,7 +281,7 @@ def capture(output, directory, windows, scenario, rows, spans):
                 endpoints=sorted(c["endpoint"] for c in shell(directory)["components"]
                                  if c["endpoint"] in ("dock", "system_ui"))), indent=2))
         finally:
-            if os.path.samefile(tmp.name, path):
+            if path.exists() and os.path.samefile(tmp.name, path):
                 path.unlink()
             request("pose", pose(0))
 
@@ -228,7 +289,7 @@ def capture(output, directory, windows, scenario, rows, spans):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--scene", choices=("desktop","single-rgb","dual-rgb","android-nv12","cinema"), default="desktop")
+    parser.add_argument("--scene", choices=("desktop","single-rgb","dual-rgb","android-nv12","cinema","WearerEntryStress"), default="desktop")
     parser.add_argument("--fov", nargs=2, type=float)
     args = parser.parse_args()
     run(args.output, args.scene, args.fov)

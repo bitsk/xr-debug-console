@@ -1,8 +1,8 @@
 #!/bin/sh
-# Capture private MIX scan telemetry for an already running isolated two-Pluma desktop.
+# Capture private KMS scan telemetry from the running isolated replay desktop.
 set -eu
 if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
-    echo "usage: measure-dynamic-motion USER RUNTIME_DIR DIRECT_LOG NEW_OUTPUT_DIR [desktop|single-rgb|dual-rgb|android-nv12|cinema]" >&2
+    echo "usage: measure-dynamic-motion USER RUNTIME_DIR DIRECT_LOG NEW_OUTPUT_DIR [desktop|single-rgb|dual-rgb|android-nv12|cinema|WearerEntryStress]" >&2
     exit 2
 fi
 user=$1
@@ -49,6 +49,28 @@ runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" python3 "$tools/dynamic_mot
 sleep 0.3
 echo 0 > "$trace/tracing_on"
 cp "$state/timeline.json" "$output/capture.json"
+if [ "$scene" = WearerEntryStress ]; then
+    python3 - "$runtime/xr-debug-replay/scene.sock" "$output/capture.json" <<'IDENTITY'
+import hashlib
+import json
+from pathlib import Path
+import socket
+import struct
+import sys
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+    client.connect(sys.argv[1])
+    pid, _, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    image = Path(f"/proc/{pid}/exe")
+    if image.resolve().name != "xr-shell-direct":
+        raise RuntimeError("isolated scene is not served by Direct")
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+capture = Path(sys.argv[2])
+data = json.loads(capture.read_bytes())
+data["renderer_sha256"] = digest
+capture.write_text(json.dumps(data, indent=2))
+IDENTITY
+fi
 tail -c "+$((start + 1))" "$log" | gzip -1 > "$output/capture.direct.gz"
 # tracefs reports a virtual size. Give gzip a stream after tracing stops.
 cat "$trace/trace" > "$output/capture.trace"

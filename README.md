@@ -109,6 +109,31 @@ has a longer chord. The runner rejects a busy replay driver or an existing
 motion trace. Keep raw logs private. The acceptance repository's
 `reduce-dynamic-motion.py` exports anonymous frame and scan-slot metrics.
 
+For `WearerEntryStress`, start the isolated desktop with three mapped windows,
+the Dock, window controls and the companion. Run
+`tools/measure-wearer-entry-stress USER RUNTIME_DIR DIRECT_LOG NEW_OUTPUT_DIR`.
+It starts CPU raster and GPU work in the application slice and vector searches
+in the cognitive slice. The runner checks two consecutive 30-second GPU
+temperature windows, records worker CPU accounting and removes its transient
+units on exit. Use the same `--thermal-range MIN_C MAX_C` for both arms.
+The trajectory has four 150°/s turns and 4 cm of independent translation.
+
+When the rig already supplies these loads, pass `WearerEntryStress` as the
+fifth argument to `measure-dynamic-motion`. For the independent native timing
+sample, launch the same isolated Direct binary with `--replay-native-scenes`.
+The reducer pairs its executable and trace digests with the normal run using
+`--native-reference CAPTURE`. Include the installed renderer's normal run with
+`--production-reference CAPTURE` to compare identical trajectories and scenes.
+`--require-wearer-entry MTF_COMPARISON` requires the native reference and
+enforces the frame, draw, retirement and 18-site optical gates.
+
+For a separate diagnostic run, enable the existing `XR_SHELL_GPU_TIMING=1`
+on the isolated native renderer. `DIRECT_NATIVE_TIMING` times a sky-only pass
+and the complete scene from the same draw plan. Subtracting the former gives
+the incremental surface cost, including blending. Both timestamp intervals
+enclose entire render passes on tile-based hardware. This extra pass changes
+the measured workload, so keep it disabled on both scored arms.
+
 The optional fifth argument selects `single-rgb`, `dual-rgb`, `android-nv12`
 or `cinema`. For a window run, start the matching number of flat DMA-BUF
 clients on the private Wayland display. The runner checks their FourCC, sets

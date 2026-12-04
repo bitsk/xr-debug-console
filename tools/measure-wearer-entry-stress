@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Load an already isolated replay desktop and measure its physical WearerEntryStress segment."""
+import argparse
+import ctypes as c
+import json
+import math
+import os
+from pathlib import Path
+import pwd
+import statistics
+import subprocess
+import sys
+import time
+import uuid
+
+
+def raster():
+    cairo = c.CDLL("libcairo.so.2")
+    cairo.cairo_image_surface_create.restype = c.c_void_p
+    cairo.cairo_create.restype = c.c_void_p
+    surface = cairo.cairo_image_surface_create(0, 1536, 1024)
+    ctx = c.c_void_p(cairo.cairo_create(c.c_void_p(surface)))
+    while True:
+        for i in range(32):
+            cairo.cairo_set_source_rgba(ctx, *map(c.c_double, [i / 32, .4, .7, .85]))
+            cairo.cairo_arc(ctx, *map(c.c_double, [700 + i, 500, 380, 0, 2 * math.pi]))
+            cairo.cairo_fill(ctx)
+
+
+def cognitive():
+    vectors = [[math.sin(i * j) for i in range(192)] for j in range(32)]
+    while True:
+        for row in vectors:
+            max(sum(x * y for x, y in zip(row, doc)) for doc in vectors)
+
+
+def gpu():
+    egl = c.CDLL("libEGL.so.1")
+    gl = c.CDLL("libGLESv2.so.2")
+    ptr, integer = c.c_void_p, c.c_int
+
+    def call(name, result, types, *args):
+        fn = getattr(egl, name)
+        fn.restype, fn.argtypes = result, types
+        return fn(*args)
+
+    display = call("eglGetPlatformDisplay", ptr, [c.c_uint, ptr, ptr], 0x31DD, None, None)
+    if not call("eglInitialize", integer, [ptr, ptr, ptr], display, None, None):
+        raise RuntimeError("surfaceless EGL unavailable")
+    config, count = ptr(), integer()
+    attrs = (integer * 7)(0x3033, 1, 0x3040, 4, 0x3024, 8, 0x3038)
+    if not call("eglChooseConfig", integer, [ptr, ptr, ptr, integer, ptr], display, attrs, c.byref(config), 1, c.byref(count)) or not count.value:
+        raise RuntimeError("no ES2 pbuffer configuration")
+    surface = call("eglCreatePbufferSurface", ptr, [ptr, ptr, ptr], display, config,
+                   (integer * 5)(0x3057, 2048, 0x3056, 2048, 0x3038))
+    ctx = call("eglCreateContext", ptr, [ptr, ptr, ptr, ptr], display, config, None, (integer * 3)(0x3098, 2, 0x3038))
+    if not call("eglMakeCurrent", integer, [ptr, ptr, ptr, ptr], display, surface, surface, ctx):
+        raise RuntimeError("could not bind ES2 pbuffer")
+    gl.glGetString.restype = c.c_char_p
+    renderer = gl.glGetString(0x1F01)
+    if not renderer or any(x in renderer.lower() for x in (b"llvmpipe", b"softpipe", b"swrast")):
+        raise RuntimeError("hardware raster GPU required")
+    pixel = (c.c_ubyte * 4)()
+    step = 0
+    while True:
+        gl.glClearColor(*map(c.c_float, [float(step % 2), .4, .7, 1.]))
+        gl.glClear(0x4000)
+        gl.glReadPixels(0, 0, 1, 1, 0x1908, 0x1401, pixel)
+        step += 1
+
+
+def run(args):
+    runtime = args.runtime.resolve(strict=True)
+    account = pwd.getpwnam(args.user)
+    if (os.geteuid() != 0 or runtime.stat().st_uid != account.pw_uid
+            or not all((runtime / "xr-debug-replay" / sock).is_socket() for sock in ("scene.sock", "control.sock"))
+            or args.output.exists()):
+        raise ValueError("a running isolated desktop and a new capture directory are required")
+    sensors = {p.read_text().strip(): p.parent / "temp" for p in Path("/sys/class/thermal").glob("thermal_zone*/type")
+               if "gpu" in p.read_text().lower()}
+    if not sensors:
+        raise RuntimeError("GPU temperature sensors unavailable")
+    prefix = "xr-entry-" + uuid.uuid4().hex
+    units = []
+    history = []
+    user = ["runuser", "-u", args.user, "--", "env", f"XDG_RUNTIME_DIR=/run/user/{account.pw_uid}"]
+
+    def start(kind, i):
+        cog = kind == "cognitive"
+        ctl = user + ["systemctl", "--user"] if cog else ["systemctl"]
+        cmd = user + ["systemd-run", "--user", "--slice=xr-cognitive.slice"] if cog else [
+            "systemd-run", "--slice=xr-apps.slice", "-p", f"User={args.user}"]
+        unit = f"{prefix}-{kind}{i}.service"
+        subprocess.run(cmd + ["--quiet", "--collect", "--unit", unit, "-p", "RuntimeMaxSec=480",
+                              "--", sys.executable, str(Path(__file__).resolve()), kind], check=True)
+        units.append((ctl, unit))
+
+    def usage():
+        values = {}
+        for ctl, unit in units:
+            subprocess.run(ctl + ["is-active", "--quiet", unit], check=True)
+            ns = subprocess.check_output(ctl + ["show", unit, "--value", "-p", "CPUUsageNSec"], text=True)
+            values[unit.removeprefix(prefix + "-")] = int(ns)
+        return values
+
+    try:
+        for i in range(os.cpu_count() or 1):
+            start("raster", i)
+        for i in range(4):
+            start("cognitive", i)
+        start("gpu", 0)
+        for _ in range(210):
+            history.append({k: int(p.read_text()) / 1000 for k, p in sensors.items()})
+            if len(history) >= 60:
+                windows = [{k: statistics.mean(row[k] for row in segment) for k in sensors}
+                           for segment in (history[-60:-30], history[-30:])]
+                average = statistics.mean(windows[1].values())
+                if (all(abs(windows[1][k] - windows[0][k]) <= 1 for k in sensors)
+                        and (args.thermal_range is None or args.thermal_range[0] <= average <= args.thermal_range[1])):
+                    break
+            time.sleep(1)
+        else:
+            raise RuntimeError("GPU thermal admission failed")
+        before = usage()
+        start_ns = time.monotonic_ns()
+        subprocess.run([Path(__file__).with_name("measure-dynamic-motion"), args.user,
+                        runtime, args.direct_log, args.output, "WearerEntryStress"], check=True)
+        elapsed = time.monotonic_ns() - start_ns
+        after = usage()
+        usage_ns = {unit: after[unit] - ns for unit, ns in before.items()}
+        if any(delta <= 0 for delta in usage_ns.values()):
+            raise RuntimeError("inactive benchmark worker during measurement")
+        (args.output / "pressure.json").write_text(json.dumps(dict(
+            gpu_thermal_windows_c=windows, thermal_range_c=args.thermal_range,
+            cpu_usage_ns=usage_ns, measurement_wall_ns=elapsed), indent=2) + "\n")
+    finally:
+        for ctl, unit in reversed(units):
+            subprocess.run(ctl + ["stop", unit], check=False, stderr=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    workers = {"raster": raster, "cognitive": cognitive, "gpu": gpu}
+    if len(sys.argv) == 2 and sys.argv[1] in workers:
+        workers[sys.argv[1]]()
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("user")
+        parser.add_argument("runtime", type=Path)
+        parser.add_argument("direct_log", type=Path)
+        parser.add_argument("output", type=Path)
+        parser.add_argument("--thermal-range", type=float, nargs=2, metavar=("MIN_C", "MAX_C"))
+        run(parser.parse_args())
