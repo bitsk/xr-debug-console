@@ -6,6 +6,7 @@ const tokenInput = $('#token');
 const root = $('#panel');
 
 let bearer = '';
+let localSettings = false;
 let activePanel = null;
 let revision = 0;
 let stopPanel = null;
@@ -13,7 +14,7 @@ let stopPanel = null;
 const PANEL_META = {
   settings: { title: '系统设置' },
   desktop: { title: '空间桌面' },
-  agent: { title: 'DSH 助手' },
+  agent: { title: '知微助手' },
   session: { title: '会话与设备' },
   files: { title: '媒体与日志' },
   replay: { title: '遥控与回放' },
@@ -160,8 +161,174 @@ async function request(path, data = {}, opts = {}) {
   return parsed;
 }
 
-/* ---------- 1. Monitor & Live Preview ---------- */
+const runtimeLabels = {
+  idle: '尚未检查', checking: '正在刷新系统软件源', installing: '正在安装，请留意系统授权',
+  available: '可更新至', updated: '已更新并验证配置', no_update: '软件源未提供新版本',
+  missing: '未安装受管运行包', changed: '可用版本已变化，请重新检查',
+  unsupported: '新版本需要配套的知微升级', service_error: '请检查 PackageKit 服务与系统授权',
+  busy: '任务进行中，请在完成后重试', failed: '操作失败，请检查软件源、授权和运行包'
+};
+
+function mountZhiwei(dest, signal, onCatalog) {
+  const card = makeCard(dest, '知微设置', '下一次请求使用新配置。每个供应商单独保存密钥。');
+  card.classList.add('zhiwei-settings');
+  const feedback = el('p', '正在读取设置…', { className: 'card-sub', role: 'status' });
+  card.append(feedback);
+  const field = (title, input) => {
+    const label = el('label', title);
+    label.append(input);
+    return label;
+  };
+  const provider = el('select');
+  const model = el('select');
+  const scope = el('select');
+  scope.append(new Option('设为默认', 'default'), new Option('仅本次桌面会话', 'session'));
+  const manual = el('input', null, { maxLength: 80, hidden: true, ariaLabel: '手动指定模型 ID', autocomplete: 'off' });
+  model.onchange = () => { manual.hidden = model.value !== ''; };
+  const secret = el('input', null, {
+    type: 'password', autocomplete: 'new-password', spellcheck: false, maxLength: 4096,
+    disabled: !localSettings, autocapitalize: 'none'
+  });
+  const configured = el('span', null, { className: 'pill' });
+  const version = el('span', null, { role: 'status' });
+  const operations = el('div', null, { className: 'row' });
+  const form = el('div', null, { className: 'zhiwei-fields' });
+  form.append(field('供应商', provider), field('模型', model), field('API Key', secret), field('生效范围', scope));
+  form.children[1].append(manual);
+  const runtime = el('div', null, { className: 'row-between zhiwei-runtime' });
+  const query = async value => (await request('/api/settings', { action: 'zhiwei', value }, { signal })).result;
+  let snapshot, timer;
+  const updateRuntime = state => {
+    clearTimeout(timer);
+    const busy = ['checking', 'installing'].includes(state.status);
+    const progress = busy && state.percent >= 0 && state.percent <= 100 ? ' · ' + state.percent + '%' : '';
+    version.textContent = 'DSH 内核 · ' + (state.current || '无受管版本') + '　' +
+      (runtimeLabels[state.status] || '状态未知') + (state.status === 'available' ? ' ' + state.candidate : '') + progress;
+    const check = makeButton('检查更新', async () => {
+      updateRuntime((await query({ op: 'check' })).runtime);
+    });
+    check.disabled = busy;
+    operations.replaceChildren(check);
+    if (state.status === 'available' && localSettings) {
+      operations.append(makeButton('安装更新', async () => {
+        if (!confirm('确认安装系统软件源中的 xr-dsh-runtime ' + state.candidate + '？')) return;
+        updateRuntime((await query({ op: 'install', version: state.candidate })).runtime);
+      }, 'btn-primary'));
+    }
+    if (busy && !signal.aborted) timer = setTimeout(async () => {
+      try {
+        updateRuntime((await query({ op: 'status' })).runtime);
+      } catch (err) {
+        if (!signal.aborted) {
+          version.textContent = '读取更新状态失败，请刷新页面';
+          check.disabled = false;
+        }
+      }
+    }, 1000);
+  };
+  const refreshModels = () => {
+    const item = snapshot.providers.find(p => p.id === provider.value);
+    secret.value = '';
+    model.replaceChildren(...item.models.map(id => new Option(id, id)));
+    model.append(new Option('手动指定模型 ID…', ''));
+    manual.hidden = true;
+    manual.value = '';
+    if (item.id === snapshot.provider) model.value = snapshot.model;
+    configured.textContent = item.configured ? '密钥已保存' : '未配置密钥';
+    configured.className = 'pill ' + (item.configured ? 'pill-ok' : 'pill-warn');
+    secret.placeholder = !localSettings ? '仅限本机或 SSH 转发' : item.configured ? '留空保留原密钥' : '输入供应商密钥';
+    clear.hidden = !localSettings || !item.configured;
+    probe.disabled = !item.configured;
+  };
+  provider.onchange = refreshModels;
+  const submit = async (value, notice) => {
+    secret.value = '';
+    provider.disabled = model.disabled = save.disabled = clear.disabled = true;
+    try {
+      snapshot = await query(value);
+      if (value.op !== 'clear') provider.value = snapshot.provider;
+      scope.value = snapshot.scope;
+      refreshModels();
+      feedback.textContent = notice;
+    } finally {
+      provider.disabled = model.disabled = save.disabled = clear.disabled = false;
+    }
+  };
+  const probe = makeButton('验证并获取模型', async () => {
+    if (secret.value) throw new Error('请先保存新密钥，再验证连接');
+    const id = provider.value;
+    feedback.textContent = '正在请求供应商模型列表…';
+    let result = await query({op:'probe', provider:id});
+    while (!signal.aborted && result.probe.status === 'checking') {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      result = await query({op:'status'});
+    }
+    if (provider.value !== id || signal.aborted) return;
+    if (result.probe.status !== 'connected' || result.probe.provider !== id) {
+      feedback.textContent = '未获取模型，请检查密钥、网络和访问权限';
+      return;
+    }
+    const selected = model.value;
+    snapshot = result;
+    const models = snapshot.providers.find(p => p.id === id).models;
+    model.replaceChildren(...models.map(m => new Option(m, m)), new Option('手动指定模型 ID…', ''));
+    model.value = selected;
+    feedback.textContent = '已连接，供应商返回 ' + result.probe.models.length + ' 个模型';
+  });
+  const save = makeButton('保存配置', async () => {
+    const value = { op: 'save', provider: provider.value, model: model.value || manual.value.trim(), scope: scope.value };
+    if (!/^[a-z0-9][a-z0-9.-]{0,79}$/.test(value.model)) throw new Error('请填写有效模型 ID');
+    if (secret.value) value.api_key = secret.value;
+    await submit(value, '已保存，下一次请求生效');
+  }, 'btn-primary');
+  const clear = makeButton('删除密钥', async () => {
+    if (confirm('确认删除 ' + provider.selectedOptions[0].text + ' 的 API Key？')) {
+      await submit({ op: 'clear', provider: provider.value }, '已删除该供应商的密钥');
+    }
+  }, 'btn-danger');
+  signal.addEventListener('abort', () => { clearTimeout(timer); secret.value = ''; }, { once: true });
+  query({ op: 'status' }).then(state => {
+    if (signal.aborted) return;
+    snapshot = state;
+    provider.replaceChildren(...state.providers.map(p => new Option(p.name, p.id)));
+    provider.value = state.provider;
+    scope.value = state.scope;
+    refreshModels();
+    const actions = el('div', null, { className: 'row' });
+    const restore = makeButton('使用默认模型', () => submit({ op: 'use_default' }, '已恢复默认模型'));
+    actions.append(save, probe, restore, clear, configured, feedback);
+    feedback.textContent = '';
+    runtime.append(version, operations);
+    const summary = el('p', null, { className: 'card-sub' });
+    const renderEngines = data => {
+      onCatalog?.(data);
+      const labels = { unverified:'尚未检测', checking:'检测中', ready:'可用', unavailable:'不可用',
+        unsupported:'协议不支持', login_required:'需独立登录' };
+      summary.textContent = '本机 · 知微 ' + (data.zhiwei_version || '版本未知') + ' · DSH 主引擎　' +
+        data.engines.slice(1).map(e => (e.id === 'codex' ? 'Codex' : 'Antigravity') +
+          ' · ' + (e.installed ? labels[e.state] : '未安装')).join('　');
+    };
+    renderEngines(state);
+    if (localSettings) actions.append(makeButton('检测辅助引擎', async () => {
+      let data = await query({op:'engines'});
+      renderEngines(data);
+      while (!signal.aborted && data.engines.some(e => e.state === 'checking')) {
+        await new Promise(resolve => setTimeout(resolve, 700));
+        data = await query({op:'status'});
+        renderEngines(data);
+      }
+    }));
+    card.append(summary, form, actions);
+    if (!localSettings) card.append(el('p', '通过 SSH 将设备调试端口转发到本机同一端口，以管理密钥和安装更新。', { className: 'card-sub' }));
+    card.append(runtime);
+    updateRuntime(state.runtime);
+  }).catch(err => { if (!signal.aborted) feedback.textContent = '无法读取知微设置 · ' + err.message; });
+}
+
 async function renderSettings(dest) {
+  const ctrl = new AbortController();
+  stopPanel = () => ctrl.abort();
+  mountZhiwei(dest, ctrl.signal);
   const wrap = await request('/api/settings', { action: 'state' });
   const s = wrap.result || {};
   const activeKey = normalizePreset(s.active_theme);
@@ -451,14 +618,14 @@ async function renderAgent(dest) {
   const layout = el('div', null, { className: 'agent-layout' });
   dest.append(layout);
 
-  const chatCard = makeCard(layout, '知微 · DSH 空间智能体', '直连受管 xros profile，实时流式呈现 Cordis 工具调用与空间编舞执行结果');
+  const chatCard = makeCard(layout, '知微 · 空间助手', '本机运行。DSH 可调用受管空间工具，辅助引擎仅接收本次输入。');
   const feed = el('div', null, { className: 'chat-feed', ariaLive: 'polite' });
   const emptyHint = el('div', '发送自然语言指令让空间智能体为你切换天象、整理多窗布局、弹出 A2XRUI 控制卡或诊断系统状态。', { className: 'chat-empty' });
   feed.append(emptyHint);
 
   const prompts = [
     '切换到星野天象，准备夜间阅读',
-    '把当前打开的窗口并排居中整理好',
+    '将我指向的两个窗口并排比较，目标不明确时先问我',
     '打开阅读空间环境调节卡片',
     '检查当前空间窗口与天象状态'
   ];
@@ -474,50 +641,86 @@ async function renderAgent(dest) {
   let timer;
   if (!dest.isConnected) return;
   stopPanel = () => { ctrl.abort(); clearInterval(timer); };
+  const engine = el('select', null, { ariaLabel: '本次任务引擎' });
+  engine.append(new Option('DSH · 空间主引擎', 'dsh'));
+  mountZhiwei(dest, ctrl.signal, state => {
+    engine.length = 1;
+    for (const item of state.engines.slice(1)) {
+      const choice = new Option((item.id === 'codex' ? 'Codex' : 'Antigravity') +
+        (!item.installed ? ' · 未安装' : !localSettings ? ' · 请使用本机连接' : item.state === 'ready' ? ' · 独立登录' : ' · 请检测引擎'), item.id);
+      choice.disabled = !item.installed || !localSettings || item.state !== 'ready';
+      engine.append(choice);
+    }
+  });
+  const task = async value => (await request('/api/settings', {action: 'zhiwei_task', value}, {signal: ctrl.signal})).result;
+  const follow = async current => {
+    emptyHint.remove();
+    const box = el('div', null, { className: 'chat-msg chat-assistant' });
+    const output = el('div');
+    const tools = el('div');
+    const cancel = makeButton('取消任务', () => task({op:'cancel', id:current.id}), 'btn-danger btn-sm');
+    const handoff = makeButton('整理交接草稿', async () => {
+      const calls = new Map();
+      const facts = [];
+      current.events.forEach((event, i) => {
+        if (event.type === 'tool_call') calls.set(event.call, event.tool);
+        if (event.type === 'tool_result' && calls.has(event.call)) {
+          facts.push('事件 ' + (i+1) + ' · ' + calls.get(event.call) + ' · ' + event.status);
+        }
+      });
+      if (input.value && !confirm('用交接草稿替换输入框中的文字？')) return;
+      input.value = ['来自 ' + current.engine + ' 的任务，状态为 ' + current.status, ...facts,
+        '原答复（请核实）', current.text || '无', '下一步目标（请补充）'].join('\n');
+      engine.value = 'dsh';
+      input.focus();
+      setNotice('请核对并删去敏感内容，选择目标引擎后再发送。', true);
+    }, 'btn-secondary btn-sm');
+    box.append(el('strong', current.engine), tools, output, cancel, handoff);
+    feed.append(box);
+    while (!ctrl.signal.aborted) {
+      tools.replaceChildren(...current.events.map(e => el('div',
+        e.type === 'step_start' ? '开始下一步' :
+          e.type === 'tool_call' ? '调用 ' + e.tool : '工具结果 · ' + e.status, { className: 'chat-tool' })));
+      const running = current.status === 'running';
+      cancel.hidden = !running;
+      handoff.hidden = running;
+      output.textContent = current.text || ({ running: '处理中…', cancelled: '任务已取消',
+        failed: '任务未完成，请检查登录、凭据、服务与网络。' })[current.status];
+      feed.scrollTop = feed.scrollHeight;
+      if (!running) return;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      if (ctrl.signal.aborted) return;
+      current = await task({op:'read', id:current.id});
+    }
+  };
+  const resume = el('select', null, { ariaLabel: '最近任务' });
+  const updateList = async () => {
+    const list = await task({op:'list'});
+    resume.replaceChildren(new Option('最近任务 · 保留十分钟', ''), ...list.reverse().map(item =>
+      new Option(item.engine + ' · ' + item.id.slice(0,6) + ' · ' +
+        ({running:'进行中', completed:'已完成', failed:'失败', cancelled:'已取消'})[item.status], item.id)));
+  };
+  resume.onchange = async () => {
+    if (!resume.value) return;
+    try { await follow(await task({op:'read', id:resume.value})); } catch (err) { if (!ctrl.signal.aborted) setNotice(err); }
+  };
+  const taskBar = el('div', null, {className:'grid-2'});
+  taskBar.append(engine, resume);
+  chatCard.append(taskBar);
+  updateList().catch(err => { if (!ctrl.signal.aborted) setNotice(err); });
 
   const sendPrompt = async () => {
     const promptText = input.value.trim();
     if (!promptText) return;
+    if (engine.value !== 'dsh' && !confirm('仅将输入框中的文字发送给 ' + engine.selectedOptions[0].text + '？不会接续原引擎会话或转交密钥。')) return;
+    const current = await task({ op:'start', host:'local', engine:engine.value, prompt:promptText });
     emptyHint.remove();
     feed.append(el('div', promptText, { className: 'chat-msg chat-user' }));
-    input.value = '';
+    if (input.value.trim() === promptText) input.value = '';
     feed.scrollTop = feed.scrollHeight;
-
-    const replyBox = el('div', '正在思考并调度空间工具…', { className: 'chat-msg chat-assistant' });
-    feed.append(replyBox);
-    feed.scrollTop = feed.scrollHeight;
-
-    const response = await callApi('/api/dsh', { prompt: promptText }, { signal: ctrl.signal });
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let pending = '';
-    let finalText = '';
-    for (;;) {
-      const part = await reader.read();
-      if (part.done) break;
-      pending += part.value;
-      const lines = pending.split('\n');
-      pending = lines.pop();
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const ev = JSON.parse(line);
-        if (ev.type === 'tool_call') {
-          const pill = el('div', `⚡ 调用工具 ${ev.tool} (${ev.id})`, { className: 'chat-tool' });
-          feed.insertBefore(pill, replyBox);
-        } else if (ev.type === 'tool_result') {
-          const pill = el('div', `✓ 工具完成 ${ev.id} · ${ev.status}`, { className: 'chat-tool' });
-          feed.insertBefore(pill, replyBox);
-        } else if (ev.type === 'final') {
-          finalText = ev.text || '执行完成。';
-          replyBox.textContent = finalText;
-        } else if (ev.error) {
-          replyBox.textContent = '执行失败：' + ev.error;
-        }
-        feed.scrollTop = feed.scrollHeight;
-      }
-    }
-    if (!finalText && replyBox.textContent.startsWith('正在思考')) {
-      replyBox.textContent = '空间编舞流已结束。';
-    }
+    await updateList();
+    await follow(current);
+    await updateList();
   };
 
   const sendBtn = makeButton('发送指令', sendPrompt, 'btn-primary');
@@ -529,7 +732,7 @@ async function renderAgent(dest) {
   };
 
   const actionRow = el('div', null, { className: 'row-between' });
-  actionRow.append(el('span', '零重绘保障：仅更新变换矩阵与声明式微件', { className: 'card-sub' }), sendBtn);
+  actionRow.append(el('span', '关闭页面后任务继续运行，可从最近任务查看结果。', { className: 'card-sub' }), sendBtn);
   chatCard.append(feed, chipBar, input, el('div', null, { className: 'card-head' }), actionRow);
 
   // Side Telemetry Card
@@ -779,6 +982,10 @@ async function renderFiles(dest) {
 /* ---------- 7. Optional Authenticated PTY Terminal ---------- */
 function renderTerminal(dest) {
   const card = makeCard(dest, '开发者隔离终端（PTY）', '独立二次凭证鉴权，默认普通会话用户，与 DSH 认知面彻底隔离');
+  const scope = el('select');
+  scope.append(new Option('设为默认', 'default'), new Option('仅本次桌面会话', 'session'));
+  const manual = el('input', null, { maxLength: 80, hidden: true, ariaLabel: '手动指定模型 ID', autocomplete: 'off' });
+  model.onchange = () => { manual.hidden = model.value !== ''; };
   const secret = el('input', null, { type: 'password', placeholder: '输入独立终端凭证（Terminal Credential）', autocomplete: 'off' });
   const screen = el('pre', '终端未连接。请输入独立终端凭证并点击「建立连接」。\n', { className: 'terminal-screen' });
   const cmdInput = el('input', null, { placeholder: '输入 Shell 命令后按 Enter 发送…', disabled: true });
@@ -879,6 +1086,7 @@ $('#login').onsubmit = async event => {
   bearer = tokenInput.value.trim();
   try {
     const info = await request('/api/connect');
+    localSettings = info.local_settings === true && window.isSecureContext;
     tokenInput.value = '';
     $('#login-shell').hidden = true;
     $('.rail').hidden = false;

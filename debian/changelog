@@ -1,3 +1,9 @@
+xr-debug-console (0.1.21) unstable; urgency=medium
+
+  * Share Zhiwei settings and task controls with the spatial desktop.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Thu, 17 Dec 2026 14:51:45 +0800
+
 xr-debug-console (0.1.20) unstable; urgency=medium
 
   * Measure a single background GPU draw and trace its effect on Direct scanout.

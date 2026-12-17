@@ -2,12 +2,11 @@
 mod control;
 mod credential;
 mod device;
-mod dsh;
 mod files;
 pub(crate) mod monitor;
 pub mod replay;
 mod terminal;
-use crate::http::{self, Permit, Request};
+use crate::http::{self, Request};
 use crate::instrument::{self, Instrument};
 use base64::Engine;
 use serde_json::json;
@@ -22,7 +21,6 @@ use terminal::Terminal;
 struct Server {
     token: String,
     connections: AtomicUsize,
-    agent: AtomicUsize,
     terminal: Terminal,
     instrument: Instrument,
     hostnames: Vec<String>,
@@ -211,10 +209,37 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
             return http::json_reply(&mut stream, 400, &json!({"error":"Invalid JSON"}), false)
         }
     };
+    let local = stream.peer_addr()?.ip().is_loopback() && stream.local_addr()?.ip().is_loopback();
+    if request.path == "/api/settings"
+        && body["action"] == "zhiwei"
+        && !local
+        && (body["value"].get("api_key").is_some()
+            || matches!(body["value"]["op"].as_str(), Some("clear" | "install" | "engines")))
+    {
+        return http::json_reply(
+            &mut stream,
+            403,
+            &json!({"error":"请从本机或 SSH 转发连接管理密钥和安装更新"}),
+            false,
+        );
+    }
+    if request.path == "/api/settings"
+        && body["action"] == "zhiwei_task"
+        && !local
+        && body["value"]["op"] == "start"
+        && body["value"].get("engine").is_some_and(|v| v != "dsh")
+    {
+        return http::json_reply(
+            &mut stream,
+            403,
+            &json!({"error":"辅助引擎需要本机或 SSH 转发连接"}),
+            false,
+        );
+    }
     let result = match request.path.as_str() {
-        "/api/connect" => {
-            Ok(json!({"service":"xr-debug-server","terminal_enabled":server.terminal.enabled()}))
-        }
+        "/api/connect" => Ok(
+            json!({"service":"xr-debug-server","terminal_enabled":server.terminal.enabled(),"local_settings":local}),
+        ),
         "/api/device" => device::handle(&body),
         "/api/monitor" => monitor::read(&body),
         "/api/settings" => control::settings(&body),
@@ -232,20 +257,6 @@ fn handle(server: &Server, mut stream: TcpStream) -> io::Result<()> {
                     false,
                 ),
             }
-        }
-        "/api/dsh" => {
-            let Some(_permit) = Permit::take(&server.agent, 4) else {
-                return http::json_reply(&mut stream, 429, &json!({"error":"Agent busy"}), false);
-            };
-            return match dsh::connect(&body) {
-                Ok(peer) => dsh::stream(&mut stream, peer),
-                Err(_) => http::json_reply(
-                    &mut stream,
-                    503,
-                    &json!({"error":"Managed assistant unavailable"}),
-                    false,
-                ),
-            };
         }
         "/api/terminal" => server.terminal.ticket(&body),
         path if path.starts_with("/api/replay/") => {
@@ -351,7 +362,6 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let server = Arc::new(Server {
         token: token(token_file.as_deref())?,
         connections: AtomicUsize::new(0),
-        agent: AtomicUsize::new(0),
         terminal: Terminal::new(debug_terminal)?,
         hostnames,
         instrument: Instrument::new(live, session, replay, image),

@@ -22,7 +22,6 @@
     "POST /api/connect",
     "POST /api/settings",
     "POST /api/desktop",
-    "POST /api/dsh",
     "POST /api/synapse",
     "POST /api/session",
     "POST /api/device",

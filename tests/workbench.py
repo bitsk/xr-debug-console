@@ -25,6 +25,7 @@ def exercise(binaries, broker):
             os.environ,
             XDG_RUNTIME_DIR=scratch,
             XDG_DATA_HOME=str(root / "data"),
+            XDG_CONFIG_HOME=str(root / "config"),
             XR_CONSOLE_TOKEN=token,
             XR_CONSOLE_MEDIA_DIR=str(media),
             XR_CONSOLE_LOG_DIR=str(logs),
@@ -111,6 +112,39 @@ def exercise(binaries, broker):
         assert api("connect", {})[1]["terminal_enabled"] is False
         assert api("terminal", {"credential": token})[0] == 409
         assert api("replay/status", {})[0] in (403, 409)
+        def agent(**value):
+            return api("settings", {"action": "zhiwei", "value": value})[1]
+
+        def task(**value):
+            return api("settings", {"action": "zhiwei_task", "value": value})[1]
+
+        assert not task(op="start", host="other", prompt="reject")["ok"]
+        assert not task(op="start", engine="unknown", prompt="reject")["ok"]
+        assert not task(op="start", engine="codex", prompt="unverified")["ok"]
+        # The isolated runtime has no DSH socket. Failure must survive view changes.
+        turn = task(op="start", prompt="offline")["result"]
+        assert turn["engine"] == "dsh" and turn["host"] == "local"
+        for _ in range(50):
+            turn = task(op="read", id=turn["id"])["result"]
+            if turn["status"] != "running":
+                break
+            time.sleep(0.02)
+        assert turn["status"] == "failed" and turn["text"] is None
+        assert task(op="list")["result"][0]["id"] == turn["id"]
+        assert agent(op="status")["result"]["provider"] == "deepseek-official"
+        assert not agent(op="save", provider="openai", model="deepseek-flash")["ok"]
+        assert not agent(op="install", version="unchecked")["ok"]
+        secret = secrets.token_hex(24)
+        result = agent(op="save", provider="openai", model="gpt-4.1-mini", api_key=secret)
+        assert result["ok"] and secret not in json.dumps(result)
+        encrypted = root / "config/credstore.encrypted/openai.key"
+        assert encrypted.stat().st_mode & 0o777 == 0o600 and secret.encode() not in encrypted.read_bytes()
+        assert subprocess.check_output(["systemd-creds", "--user", "--name=openai.key",
+                                        "decrypt", str(encrypted), "-"]) == secret.encode()
+        assert agent(op="save", provider="openai", model="gpt-4.1")["ok"]
+        state = agent(op="status")["result"]
+        assert state["model"] == "gpt-4.1" and [p["id"] for p in state["providers"] if p["configured"]] == ["openai"]
+        assert agent(op="clear", provider="openai")["ok"] and not encrypted.exists()
         current = api("settings", {"action": "state"})[1]["result"]
         assert current["presets"] and current["snapshot_events"] == []
         for action, value in [("preset", "xingye"), ("skin", "origami_sky_bird")]:

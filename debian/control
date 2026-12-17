@@ -23,7 +23,7 @@ Vcs-Browser: https://github.com/bitsk/xr-debug-console
 Package: xr-debug-server
 Architecture: any
 Depends: ${misc:Depends}, ${shlibs:Depends}, xr-debug-web (= ${binary:Version})
-Suggests: xr-hand-tracking (>= 0.1.2)
+Suggests: xr-hand-tracking (>= 0.1.2), xr-lumen-session (>= 0.3.42+lumen15)
 Description: XR telemetry and debug backend
  Independently maintained XR component for openKylin integration.
 

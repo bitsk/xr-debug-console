@@ -2037,3 +2037,20 @@ details.raw-details summary {
   #management .theme-grid, #management .skin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #management .agent-layout, #management .grid-2 { grid-template-columns: 1fr; }
 }
+
+#management .zhiwei-settings { margin-block: 0 16px; }
+#management .agent-layout + .zhiwei-settings { margin-block: 16px 0; }
+#management .zhiwei-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+#management .zhiwei-fields label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+#management .zhiwei-runtime {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 14px;
+  font-size: 14px;
+  flex-wrap: wrap;
+}
